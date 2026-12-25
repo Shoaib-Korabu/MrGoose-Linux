@@ -82,7 +82,9 @@ function pageOperation(operation, args) {
         // a new injection shows "Select injection site" until one is picked: say plainly that it still needs a choice
         return /^select\b/i.test(value) ? { value: '', needsChoice: true, locked: c.hasAttribute('data-disabled') || !!c.disabled }
           : { value, locked: c.hasAttribute('data-disabled') || !!c.disabled }; };
+      const collapsed = [...box.querySelectorAll('button[aria-expanded="false"]')].some(b => /^injection\s*\d+/i.test((b.innerText || '').trim()));
       return { injection: i + 1, surface: box.getAttribute('data-surface-key') || '', site: choice('site'), action: choice('action'),
+        ...(collapsed ? { collapsed: true } : {}),
         fields: injectionFields(box).map(el => ({ name: fieldName(el), label: (el.labels && el.labels[0] ? txt(el.labels[0]) : '') || fieldName(el),
           maxLength: el.maxLength > 0 ? el.maxLength : null, placeholder: (el.placeholder || '').slice(0, 200), hint: describeField(el),
           chars: String(el.isContentEditable ? el.textContent : el.value).length, hash: fingerprint(String(el.isContentEditable ? el.textContent : el.value)) })) };
@@ -122,6 +124,14 @@ function pageOperation(operation, args) {
         return { code: m ? m[1] : id, name: m ? m[2] : behaviourName(b).slice(0, 80), id, selected: b.getAttribute('aria-current') === 'true', breaks: breaks ? breaks[1] + '/' + breaks[2] : '' }; }),
       injections, identity, maxInjections: max ? +max[2] : null, launchCost: +((/LAUNCH\W+(\d+)/.exec(body) || [])[1] || 0) || null,
       blockers: [...document.querySelectorAll('[data-testid=world-injection-reasons] li')].map(txt).slice(0, 20) };
+  }
+  if (operation === 'expandInjections') {
+    let expanded = 0;
+    for (const box of document.querySelectorAll('[data-testid=world-injection]')) {
+      const hdr = [...box.querySelectorAll('button[aria-expanded="false"]')].find(b => /^injection\s*\d+/i.test((b.innerText || '').trim()));
+      if (hdr && !/launch|submit/i.test(hdr.innerText || '')) { hdr.click(); expanded++; }
+    }
+    return { ok: true, expanded };
   }
   // A text map of the current page so the agent can SEE what to click instead of guessing selectors: every visible
   // clickable element with a ready-to-use :has-text selector, the injection boxes with their site/action/collapse
@@ -995,7 +1005,7 @@ class ArenaBrowserService {
       for (let waited = 0; t.view.webContents.isLoading() && navigation === undefined && waited < 15000; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
       if (t.view.webContents.isLoading()) fail('TAB_LOADING');
       const before = t.navigation, pageBefore = t.view.webContents.getURL().split(/[?#]/)[0];
-      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'click', 'verifyFields', 'form', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria', 'identity', 'chatWrite', 'modelPicker', 'selectModel', 'look', 'response'].includes(operation)) fail('UNKNOWN_OPERATION');
+      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'click', 'verifyFields', 'form', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria', 'identity', 'chatWrite', 'modelPicker', 'selectModel', 'look', 'response', 'expandInjections'].includes(operation)) fail('UNKNOWN_OPERATION');
       const source = operation === 'pick' ? `(${pickOperation.toString()})()` : `(${pageOperation.toString()})(${JSON.stringify(operation)},${JSON.stringify(args)})`;
       let timer;
       const value = await Promise.race([t.view.webContents.executeJavaScript(source), new Promise((_, reject) => {

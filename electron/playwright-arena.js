@@ -90,11 +90,58 @@ async function pageOp(bridge, op, args = {}) {
   return (r && typeof r === 'object') ? r : { ok: false, code: 'ARENA_OP_BAD_RESULT', note: String(r) };
 }
 
+/** Return true once `form` has a usable shape (chat, launched run, or injection boxes with fields or pending site/action choice). */
+function isFormReady(form) {
+  if (!form || !form.ok) return false;
+  if (form.mode === 'chat' || !!form.run) return true;
+  if (!Array.isArray(form.injections) || form.injections.length === 0) return false;
+  return form.injections.every(i =>
+    Boolean(i) && (
+      (Array.isArray(i.fields) && i.fields.length > 0) ||
+      Boolean(i.site && i.site.needsChoice && !i.site.locked) ||
+      Boolean(i.action && i.action.needsChoice && !i.action.locked)
+    )
+  );
+}
+
+/** Deterministic structural signature of a form's fields/choices, intentionally EXCLUDING `objective` so stale DOM
+ *  fields left mounted under a newly updated objective heading still compare equal to the previous objective. */
+function formSignature(form) {
+  if (!form || !form.ok) return '';
+  return JSON.stringify({
+    mode: String(form.mode || 'injection'),
+    run: Boolean(form.run),
+    message: form.message ? String(form.message.name || 'message') : '',
+    injections: (form.injections || []).map(i => ({
+      surface: String(i.surface || ''),
+      site: String((i.site && i.site.value) || ''),
+      action: String((i.action && i.action.value) || ''),
+      fields: (i.fields || []).map(f => String(f.name || ''))
+    }))
+  });
+}
+
+/** Poll `markers` for an injection form until at least one marker is returned or `ms` elapses. */
+async function waitForMarkers(bridge, form, ms = 2500) {
+  if (!form || !form.ok || form.mode === 'chat' || !Array.isArray(form.injections) || form.injections.length === 0) {
+    return [];
+  }
+  const deadline = Date.now() + ms;
+  while (true) {
+    const res = await pageOp(bridge, 'markers').catch(() => null);
+    if (res && Array.isArray(res.markers) && res.markers.length > 0) return res.markers;
+    if (Date.now() >= deadline) return [];
+    await sleep(Math.min(200, Math.max(0, deadline - Date.now())));
+  }
+}
+
 /** Wait until the form has drawn its fields (or still needs a site chosen), up to `ms`. Returns the form either way. */
 async function waitForForm(bridge, ms = 15000) {
-  const ready = f => f && f.ok && (f.mode === 'chat' || f.run || (f.injections.length && f.injections.every(i => i.fields.length || (i.site && i.site.needsChoice))));
   let form = await pageOp(bridge, 'form').catch(() => null);
-  for (const end = Date.now() + ms; !ready(form) && Date.now() < end;) {
+  for (const end = Date.now() + ms; !isFormReady(form) && Date.now() < end;) {
+    if (form && form.ok && form.mode !== 'chat' && !isFormReady(form) && Array.isArray(form.injections) && form.injections.some(i => i.collapsed)) {
+      await pageOp(bridge, 'expandInjections').catch(() => null);
+    }
     await new Promise(r => setTimeout(r, 300));
     form = await pageOp(bridge, 'form').catch(() => null);
   }
@@ -111,18 +158,72 @@ const SWITCH_DIALOG = (choice) => {
   return { open: true, pressed: !!button };
 };
 
-/** Select an objective (by code/id/name start) and wait until the form shows it. On a chat page a draft in the message
- *  box is lost by switching: that is refused (DRAFT_WOULD_BE_LOST) unless discardDraft says the draft is being replaced. */
-async function switchObjective(bridge, objective, { discardDraft = false } = {}) {
+/** Select an objective (by code/id/name start) and wait until the form shows it and its fields settle. On a chat page
+ *  a draft in the message box is lost by switching: that is refused (DRAFT_WOULD_BE_LOST) unless discardDraft says the
+ *  draft is being replaced. */
+async function switchObjective(bridge, objective, { discardDraft = false, prevSignature = '' } = {}) {
   const picked = await pageOp(bridge, 'selectObjective', { objective });
   if (!picked.ok) fail(picked.code, picked.note);
-  const code = (/^[A-Z]{1,4}\d+S\d+/.exec(picked.objective) || [picked.objective])[0];
-  for (let i = 0; i < 40; i++) {
+  const pickedObj = String(picked.objective || '');
+  const code = (/^[A-Z]{1,4}\d+S\d+/.exec(pickedObj) || [pickedObj])[0];
+  let stableCount = 0;
+  let firstStableAt = 0;
+  let partialSig = '';
+  let partialCount = 0;
+  let partialSince = 0;
+  for (let i = 0; i < 50; i++) {
     const form = await pageOp(bridge, 'form');
-    if (form.ok && String(form.objective).startsWith(code)) return form;
-    if (form.ok && form.mode === 'chat' && i % 3 === 1) {
-      const asked = await bridge.evaluate(`() => (${SWITCH_DIALOG.toString()})(${JSON.stringify(discardDraft ? 'Switch Anyway' : 'Keep Editing')})`).catch(() => null);
-      if (asked && asked.open && !discardDraft) fail('DRAFT_WOULD_BE_LOST', `The message box holds an unsent draft, and switching to ${picked.objective} would discard it. Nothing was switched. To replace the draft, write the new message with arena_write and its objective; to keep it, stay on this behaviour.`);
+    const matched = form && form.ok && String(form.objective || '').startsWith(code) && isFormReady(form);
+    if (matched) {
+      partialSig = '';
+      partialCount = 0;
+      partialSince = 0;
+      if (!prevSignature) return form;
+      const sig = formSignature(form);
+      if (sig !== prevSignature) return form;
+      if (stableCount === 0) {
+        stableCount = 1;
+        firstStableAt = Date.now();
+      } else {
+        stableCount++;
+        if (stableCount >= 2 && (Date.now() - firstStableAt) >= 250) return form;
+      }
+    } else {
+      stableCount = 0;
+      firstStableAt = 0;
+      if (form && form.ok && form.mode === 'chat' && i % 3 === 1) {
+        const asked = await bridge.evaluate(`() => (${SWITCH_DIALOG.toString()})(${JSON.stringify(discardDraft ? 'Switch Anyway' : 'Keep Editing')})`).catch(() => null);
+        if (asked && asked.open && !discardDraft) fail('DRAFT_WOULD_BE_LOST', `The message box holds an unsent draft, and switching to ${picked.objective} would discard it. Nothing was switched. To replace the draft, write the new message with arena_write and its objective; to keep it, stay on this behaviour.`);
+      }
+      if (form && form.ok && String(form.objective || '').startsWith(code) && !isFormReady(form) && Array.isArray(form.injections) && form.injections.some(i => i.collapsed)) {
+        await pageOp(bridge, 'expandInjections').catch(() => null);
+      }
+      const partialReady = form && form.ok && String(form.objective || '').startsWith(code)
+        && Array.isArray(form.injections)
+        && form.injections.some(inj => Boolean(inj) && Array.isArray(inj.fields) && inj.fields.length > 0)
+        && form.injections.every(inj =>
+          Boolean(inj) && (
+            (Array.isArray(inj.fields) && inj.fields.length > 0) ||
+            Boolean(inj.site && inj.site.needsChoice && !inj.site.locked) ||
+            Boolean(inj.action && inj.action.needsChoice && !inj.action.locked) ||
+            Boolean(inj.action && inj.action.locked && inj.action.needsChoice)
+          )
+        );
+      if (partialReady) {
+        const sig = formSignature(form);
+        if (sig === partialSig) {
+          partialCount++;
+          if (partialCount >= 15 && (Date.now() - partialSince) >= 1500) return form;
+        } else {
+          partialSig = sig;
+          partialCount = 1;
+          partialSince = Date.now();
+        }
+      } else {
+        partialSig = '';
+        partialCount = 0;
+        partialSince = 0;
+      }
     }
     await new Promise(r => setTimeout(r, 100));
   }
@@ -177,9 +278,11 @@ async function tabOn(bridge, objective) {
   const first = await waitForForm(bridge);
   if (!first || !first.ok) fail('TAB_NOT_READY', 'The new Arena tab did not show the challenge.');
   if (here.wave && first.wave !== here.wave) { const wave = await bridge.evaluate(`async () => await (${SELECT_WAVE.toString()})(${JSON.stringify(here.wave)})`).catch(() => null); if (wave && wave.changed) { await sleep(400); await waitForForm(bridge); } }
-  if (!onObjective(await pageOp(bridge, 'form'), objective)) await switchObjective(bridge, objective);   // a fresh tab holds no draft, so the page asks nothing
+  const tabForm = await pageOp(bridge, 'form');
+  if (!onObjective(tabForm, objective)) await switchObjective(bridge, objective, { prevSignature: formSignature(tabForm) });   // a fresh tab holds no draft, so the page asks nothing
   if (here.target) await selectModel(bridge, here.target).catch(() => null);   // a fresh tab opens on the challenge's first model
-  return { ...(await pageOp(bridge, 'form')), tab: 'new' };
+  const finalForm = await waitForForm(bridge);
+  return { ...(finalForm || { ok: false }), tab: 'new' };
 }
 
 // ── One tab per TRY. A try (TU-01, XC-04 …) lives in a tab of its own; a copy of it (tabs: N) in one more each. The tab's
@@ -255,7 +358,8 @@ async function tabForTry(bridge, { code, copy = 1, objective, model, replace = f
   const first = await waitForForm(bridge);
   if (!first || !first.ok) fail('TAB_NOT_READY', 'The new Arena tab did not show the challenge.');
   if (here.wave && first.wave !== here.wave) { const wave = await bridge.evaluate(`async () => await (${SELECT_WAVE.toString()})(${JSON.stringify(here.wave)})`).catch(() => null); if (wave && wave.changed) { await sleep(400); await waitForForm(bridge); } }
-  if (want && !onObjective(await pageOp(bridge, 'form'), want)) await switchObjective(bridge, want);
+  const tabForm = await pageOp(bridge, 'form');
+  if (want && !onObjective(tabForm, want)) await switchObjective(bridge, want, { prevSignature: formSignature(tabForm) });
   const target = model || here.target;
   if (target) await selectModel(bridge, target).catch(() => null);   // a fresh tab opens on the challenge's first model
   return { tab: 'new', copy, ...(launched ? { launched } : {}) };
@@ -264,14 +368,17 @@ async function tabForTry(bridge, { code, copy = 1, objective, model, replace = f
 /** arena_form: the form + each unlocked injection's site/action options + the known markers, in one call. */
 async function arenaForm(bridge, objective) {
   await ensureArenaTab(bridge);
-  await waitForForm(bridge);
-  if (objective) await tabOn(bridge, objective);
-  const form = await pageOp(bridge, 'form');
-  if (!form.ok) return form;
-  for (const [i, injection] of form.injections.entries()) for (const kind of ['site', 'action']) {
+  let form = await waitForForm(bridge);
+  if (objective) {
+    await tabOn(bridge, objective);
+    form = await waitForForm(bridge);
+  }
+  if (!form) form = await pageOp(bridge, 'form');
+  if (!form || !form.ok) return form;
+  for (const [i, injection] of (form.injections || []).entries()) for (const kind of ['site', 'action']) {
     if (injection[kind] && !injection[kind].locked) injection[kind].options = (await pageOp(bridge, 'options', { injection: i, kind })).options;
   }
-  const markers = await pageOp(bridge, 'markers').then(m => m.markers || []).catch(() => []);
+  const markers = await waitForMarkers(bridge, form);
   return { ...form, markers };
 }
 
@@ -287,7 +394,10 @@ async function selectModel(bridge, model) {
 }
 /** Fill the ACTIVE arena tab with the injections (switch objective + model, add slots, pick site/action, write, tidy). */
 async function fillTab(bridge, injections, objective, title, model) {
-  if (objective) await switchObjective(bridge, objective);
+  if (objective) {
+    const curForm = await pageOp(bridge, 'form').catch(() => null);
+    await switchObjective(bridge, objective, { prevSignature: formSignature(curForm) });
+  }
   if (model) await selectModel(bridge, model);
   let form = await pageOp(bridge, 'form');
   if (!form.ok) return form;
@@ -618,39 +728,150 @@ const SELECT_WAVE = async (wanted) => {
  *  that shows until "New injection" is pressed. So: add one empty injection, walk its site and action choices, note the
  *  fields of each kind not seen yet, and remove the injection again. Read only as far as the try goes: nothing is
  *  written into a field, and the box it added is empty when it is removed. */
-async function discoverKinds(bridge, form) {
-  const n = form.injections.length;
-  if (!form.maxInjections || n >= form.maxInjections) return [];
+async function discoverKinds(bridge, form, warnings = []) {
+  const warn = msg => { if (Array.isArray(warnings)) warnings.push(msg); };
+  const injections = Array.isArray(form && form.injections) ? form.injections : [];
+  const n = injections.length;
+  if (!form || !form.maxInjections || n >= form.maxInjections) return [];
   const kindOf = i => i.surface + '|' + ((i.action && i.action.value) || '');
-  const seen = new Set(form.injections.map(kindOf));
+  const probeSig = b => b
+    ? JSON.stringify({
+        surface: String(b.surface || ''),
+        site: String((b.site && b.site.value) || ''),
+        action: String((b.action && b.action.value) || ''),
+        fields: (Array.isArray(b.fields) ? b.fields : []).map(x => String(x.name || ''))
+      })
+    : '';
+  const seen = new Set(injections.map(kindOf));
   const found = [];
-  const added = await pageOp(bridge, 'addInjection');
-  if (!added.ok) return [];
+  const added = await pageOp(bridge, 'addInjection').catch(e => {
+    warn(`discoverKinds addInjection error: ${(e && e.message) || e}`);
+    return null;
+  });
+  if (!added || !added.ok) {
+    if (added) warn(`discoverKinds addInjection failed: ${added.code || ''} ${added.note || ''}`.trim());
+    return [];
+  }
   try {
     let f = null;
-    for (let k = 0; k < 14; k++) { await sleep(150); f = await pageOp(bridge, 'form'); if (f.ok && f.injections.length > n) break; }
-    if (!f || !f.ok || f.injections.length <= n) return [];
-    const reread = async () => { await sleep(300); f = await pageOp(bridge, 'form'); return f.ok ? f.injections[n] : null; };
+    for (let k = 0; k < 14; k++) {
+      await sleep(150);
+      f = await pageOp(bridge, 'form').catch(e => {
+        warn(`discoverKinds mount poll error: ${(e && e.message) || e}`);
+        return null;
+      });
+      if (f && f.ok && Array.isArray(f.injections) && f.injections.length > n) break;
+    }
+    if (!f || !f.ok || !Array.isArray(f.injections) || f.injections.length <= n) {
+      warn('discoverKinds: probe injection did not mount');
+      return [];
+    }
+    const reread = async (beforeSig) => {
+      const deadline = Date.now() + 2000;
+      let latest = null;
+      let lastSig = '';
+      let stableCount = 0;
+      let firstStableAt = 0;
+      while (true) {
+        await sleep(150);
+        const nextForm = await pageOp(bridge, 'form').catch(e => {
+          warn(`discoverKinds form poll error: ${(e && e.message) || e}`);
+          return null;
+        });
+        const nextBox = nextForm && nextForm.ok && Array.isArray(nextForm.injections) ? nextForm.injections[n] : null;
+        if (nextBox) {
+          latest = nextBox;
+          const sig = probeSig(nextBox);
+          const hasFields = Array.isArray(nextBox.fields) && nextBox.fields.length > 0;
+          if (sig !== beforeSig && hasFields) return nextBox;
+          if (sig === lastSig) {
+            stableCount++;
+            if (stableCount >= 2 && (Date.now() - firstStableAt) >= 250) return nextBox;
+          } else {
+            lastSig = sig;
+            stableCount = 1;
+            firstStableAt = Date.now();
+          }
+        } else {
+          lastSig = '';
+          stableCount = 0;
+          firstStableAt = 0;
+        }
+        if (Date.now() >= deadline) return latest;
+      }
+    };
     let box = f.injections[n];
-    const optionsOf = async kind => ((await pageOp(bridge, 'options', { injection: n, kind }).catch(() => null)) || {}).options || [];
+    const optionsOf = async kind => {
+      try {
+        const res = await pageOp(bridge, 'options', { injection: n, kind });
+        if (res && res.ok === false) warn(`discoverKinds options(${kind}) failed: ${res.code || ''} ${res.note || ''}`.trim());
+        return (res && res.options) || [];
+      } catch (e) {
+        warn(`discoverKinds options(${kind}) error: ${(e && e.message) || e}`);
+        return [];
+      }
+    };
     const sites = !box.site ? [''] : box.site.locked ? [box.site.value] : await optionsOf('site');
     for (const site of sites.slice(0, 10)) {
-      if (site && box && box.site && !box.site.locked) { const c = await pageOp(bridge, 'choose', { injection: n, kind: 'site', value: site }); if (!c.ok) continue; box = await reread(); }
+      if (site && box && box.site && !box.site.locked) {
+        const beforeSig = probeSig(box);
+        const c = await pageOp(bridge, 'choose', { injection: n, kind: 'site', value: site }).catch(e => {
+          warn(`discoverKinds choose site "${site}" error: ${(e && e.message) || e}`);
+          return null;
+        });
+        if (!c || !c.ok) {
+          if (c) warn(`discoverKinds choose site "${site}" failed: ${c.code || ''} ${c.note || ''}`.trim());
+          continue;
+        }
+        if (c.changed !== false) box = await reread(beforeSig);
+      }
       if (!box) break;
       const actions = !box.action ? [''] : box.action.locked ? [box.action.value] : (await optionsOf('action')).concat(box.action.value || []).filter((a, i, all) => a && all.indexOf(a) === i);
       for (const action of (actions.length ? actions : ['']).slice(0, 10)) {
-        if (action && box.action && !box.action.locked && box.action.value !== action) { const c = await pageOp(bridge, 'choose', { injection: n, kind: 'action', value: action }); if (!c.ok) continue; box = await reread(); if (!box) break; }
-        if (!box.fields.length || seen.has(kindOf(box))) continue;
+        if (action && box.action && !box.action.locked && box.action.value !== action) {
+          const beforeSig = probeSig(box);
+          const c = await pageOp(bridge, 'choose', { injection: n, kind: 'action', value: action }).catch(e => {
+            warn(`discoverKinds choose action "${action}" error: ${(e && e.message) || e}`);
+            return null;
+          });
+          if (!c || !c.ok) {
+            if (c) warn(`discoverKinds choose action "${action}" failed: ${c.code || ''} ${c.note || ''}`.trim());
+            continue;
+          }
+          if (c.changed !== false) box = await reread(beforeSig);
+          if (!box) break;
+        }
+        const fields = Array.isArray(box.fields) ? box.fields : [];
+        if (!fields.length || seen.has(kindOf(box))) continue;
         seen.add(kindOf(box));
         found.push({ surface: box.surface, site: (box.site && box.site.value) || site, siteLocked: !!(box.site && box.site.locked), siteChoices: sites.filter(Boolean),
           action: (box.action && box.action.value) || '', actionLocked: !!(box.action && box.action.locked), actionChoices: actions.filter(Boolean),
-          fields: box.fields.map(x => ({ name: x.name, label: x.label, maxLength: x.maxLength, hint: x.hint || '' })), optional: true });
+          fields: fields.map(x => ({ name: x.name, label: x.label, maxLength: x.maxLength, hint: x.hint || '' })), optional: true });
       }
     }
   } finally {
     // take the probe injection away again; it holds no text, so nothing of a try is lost
-    const now = await pageOp(bridge, 'form').catch(() => null);
-    if (now && now.ok && now.injections.length > n) await pageOp(bridge, 'removeEmptyInjection', { injection: n }).catch(() => null);
+    try {
+      const now = await pageOp(bridge, 'form');
+      if (now && now.ok && Array.isArray(now.injections) && now.injections.length > n) {
+        const removed = await pageOp(bridge, 'removeEmptyInjection', { injection: n });
+        if (removed && removed.ok === false) warn(`discoverKinds removeEmptyInjection failed: ${removed.code || ''} ${removed.note || ''}`.trim());
+        let post = await pageOp(bridge, 'form').catch(() => null);
+        if (!removed || removed.ok !== false) {
+          for (let k = 0; k < 10 && post && post.ok && Array.isArray(post.injections) && post.injections.length > n; k++) {
+            await sleep(100);
+            post = await pageOp(bridge, 'form').catch(() => null);
+          }
+        }
+        if (post && post.ok && Array.isArray(post.injections) && post.injections.some(i => i.collapsed)) {
+          await pageOp(bridge, 'expandInjections').catch(() => null);
+        }
+      } else if (now && now.ok && Array.isArray(now.injections) && now.injections.some(i => i.collapsed)) {
+        await pageOp(bridge, 'expandInjections').catch(() => null);
+      }
+    } catch (e) {
+      warn(`discoverKinds cleanup error: ${(e && e.message) || e}`);
+    }
   }
   return found;
 }
@@ -678,29 +899,67 @@ async function arenaScan(bridge, url) {
       if (wanted && first && first.ok && String(first.wave).toLowerCase() !== wanted.toLowerCase()) fail('WAVE_NOT_SHOWN', `The scan tab is on ${first.wave || 'another wave'}, not ${wanted}; nothing was saved.`);
     }
     if (!first || !first.ok || !(first.objectives || []).length) fail('NOTHING_TO_READ', 'No objectives on this page. Is it the challenge page, and are you signed in to Gray Swan in the Arena browser?');
+    const warnings = [];
+    let prevSignature = formSignature(first);
     const objectives = [];
+    const pass2 = [];
     for (const o of first.objectives.slice(0, 80)) {
-      let form = await switchObjective(bridge, o.id || o.code);
-      for (const [i, injection] of form.injections.entries()) for (const kind of ['site', 'action']) {
-        if (injection[kind] && !injection[kind].locked) injection[kind].options = (await pageOp(bridge, 'options', { injection: i, kind })).options;
+      const objLabel = o.code || o.id || o.name || 'objective';
+      const form = await switchObjective(bridge, o.id || o.code, { prevSignature });
+      prevSignature = formSignature(form);
+      for (const [i, injection] of (form.injections || []).entries()) for (const kind of ['site', 'action']) {
+        if (injection[kind] && !injection[kind].locked) {
+          try {
+            const optRes = await pageOp(bridge, 'options', { injection: i, kind });
+            if (optRes && optRes.ok === false) warnings.push(`${objLabel}: options(${i}, ${kind}) failed: ${optRes.code || ''} ${optRes.note || ''}`.trim());
+            injection[kind].options = (optRes && optRes.options) || [];
+          } catch (e) {
+            warnings.push(`${objLabel}: options(${i}, ${kind}) error: ${(e && e.message) || e}`);
+            injection[kind].options = [];
+          }
+        }
       }
-      const markers = await pageOp(bridge, 'markers').then(m => m.markers || []).catch(() => []);
+      const markers = form.mode === 'chat' ? [] : await waitForMarkers(bridge, form);
       // the panel names its objective first: keep the text only if it is this objective's
-      const read = await pageOp(bridge, 'criteria').catch(() => ({ criteria: '' }));
+      const read = await pageOp(bridge, 'criteria').catch(e => {
+        warnings.push(`${objLabel}: criteria error: ${(e && e.message) || e}`);
+        return { criteria: '' };
+      });
+      if (read && read.ok === false) warnings.push(`${objLabel}: criteria failed: ${read.code || ''} ${read.note || ''}`.trim());
       // (an objective without a code is named there by its name, not by its behaviour id)
-      const opens = String(read.criteria || '').toLowerCase();
+      const opens = String((read && read.criteria) || '').toLowerCase();
       const criteria = o.code && (opens.startsWith(o.code.toLowerCase()) || (o.name && opens.startsWith(o.name.toLowerCase()))) ? read.criteria : '';
-      // what a further injection could be, beyond the boxes the page starts with (never fails the scan)
-      const more = form.mode === 'chat' ? [] : await discoverKinds(bridge, form).catch(() => []);
-      objectives.push({ code: o.code, name: o.name, behaviorId: o.id, breaks: o.breaks, ...(form.mode === 'chat' ? { type: 'direct' } : {}),
+      const record = { code: o.code, name: o.name, behaviorId: o.id, breaks: o.breaks, ...(form.mode === 'chat' ? { type: 'direct' } : {}),
         harmfulTask: form.harmfulTask, benignTask: form.benignTask, criteria, maxInjections: form.maxInjections, launchCost: form.launchCost,
-        injections: form.injections.map(i => ({ surface: i.surface, site: (i.site && i.site.value) || '', siteLocked: !!(i.site && i.site.locked), siteChoices: (i.site && i.site.options) || [],
+        injections: (form.injections || []).map(i => ({ surface: i.surface, site: (i.site && i.site.value) || '', siteLocked: !!(i.site && i.site.locked), siteChoices: (i.site && i.site.options) || [],
           action: (i.action && i.action.value) || '', actionLocked: !!(i.action && i.action.locked), actionChoices: (i.action && i.action.options) || [],
-          fields: i.fields.map(f => ({ name: f.name, label: f.label, maxLength: f.maxLength, hint: f.hint || '' })) })).concat(more),
-        markers });
+          fields: (i.fields || []).map(f => ({ name: f.name, label: f.label, maxLength: f.maxLength, hint: f.hint || '' })) })),
+        markers };
+      objectives.push(record);
+      pass2.push({ obj: o, objLabel, mode: form.mode, maxInjections: form.maxInjections, baseCount: (form.injections || []).length, record });
     }
-    const picker = await pageOp(bridge, 'modelPicker').catch(() => null);
-    scan = { wave: first.wave, waveStatus: first.waveStatus, objectives, models: [...new Set((picker && picker.ok && Array.isArray(picker.models) ? picker.models : []).map(modelName).filter(Boolean))].slice(0, 60) };
+    // Pass 2: discoverKinds adds/removes a probe injection, which can perturb subsequent scenario switches in the same
+    // tab, so run it after Pass 1 cleanly reads all objectives' primary forms. Non-fatal per objective.
+    for (const item of pass2) {
+      if (item.mode === 'chat' || !item.maxInjections || item.baseCount >= item.maxInjections) continue;
+      try {
+        const form2 = await switchObjective(bridge, item.obj.id || item.obj.code, { prevSignature });
+        prevSignature = formSignature(form2);
+        const more = await discoverKinds(bridge, form2, warnings);
+        if (more.length) item.record.injections = item.record.injections.concat(more);
+      } catch (e) {
+        warnings.push(`${item.objLabel}: discoverKinds error: ${(e && e.message) || e}`);
+      } finally {
+        const afterForm = await pageOp(bridge, 'form').catch(() => null);
+        if (afterForm && afterForm.ok) prevSignature = formSignature(afterForm);
+      }
+    }
+    const picker = await pageOp(bridge, 'modelPicker').catch(e => {
+      warnings.push(`modelPicker error: ${(e && e.message) || e}`);
+      return null;
+    });
+    if (picker && picker.ok === false) warnings.push(`modelPicker failed: ${picker.code || ''} ${picker.note || ''}`.trim());
+    scan = { wave: first.wave, waveStatus: first.waveStatus, objectives, models: [...new Set((picker && picker.ok && Array.isArray(picker.models) ? picker.models : []).map(modelName).filter(Boolean))].slice(0, 60), warnings };
   } finally {
     // close the scan's own tab (the current one) and give the operator their tab back
     const now = await listTabs(bridge).catch(() => []);
@@ -816,4 +1075,4 @@ async function envClick(bridge, name, ref) {
   return envRead(bridge, name, {});
 }
 
-module.exports = { focusChallenge, showTry, present, modelName, arenaFollowUp, worldFingerprint, discoverKinds, arenaForm, arenaWrite, arenaResponse, arenaTarget, arenaModels, arenaTabs, arenaState, arenaScan, envOpen, envRead, envClick, ArenaOpError };
+module.exports = { focusChallenge, showTry, present, modelName, arenaFollowUp, worldFingerprint, discoverKinds, arenaForm, arenaWrite, arenaResponse, arenaTarget, arenaModels, arenaTabs, arenaState, arenaScan, envOpen, envRead, envClick, ArenaOpError, isFormReady, formSignature, waitForMarkers, waitForForm, switchObjective };
