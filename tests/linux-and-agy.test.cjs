@@ -15,6 +15,7 @@ const {
   findOnPath,
   findLinuxTerminal,
   killTree,
+  writtenTry,
   BRIEF,
 } = require('../electron/claude-bridge.cjs');
 const {
@@ -51,7 +52,11 @@ const {
   discoverKinds,
   arenaForm,
   arenaScan,
+  arenaWrite,
+  ArenaOpError,
 } = require('../electron/playwright-arena.js');
+const { LocalControl } = require('../electron/local-control.js');
+const { operations: mcpOperations } = require('../mcp/catalog.cjs');
 const { pageOperation } = require('../electron/arena-browser-service');
 
 function makeTempDir(prefix) {
@@ -1525,6 +1530,387 @@ test('AntigravityBridge startNoBrowserLogin handles split URL chunks, undelimite
     const failedRes = await busyThenClosePromise;
     assert.equal(failedRes.ok, false);
     assert.equal(failedRes.code, 'LOGIN_FAILED');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('F1: arenaWrite cleans up openAhead spare tabs on fillTab failure, LocalControl runs try_undo, and writtenTry guards ok: false', async () => {
+  // 1. fillTab throwing ArenaOpError on !result.ok (READBACK_MISMATCH) and !form.ok closes all openAhead spare tabs and restores front tab.
+  for (const mode of ['readback', 'formError']) {
+    let fillPhase = false;
+    const bridge = makeArenaBridge({
+      tabs: [{ index: 0, current: true, title: 'Challenge', url: 'https://app.grayswan.ai/arena/challenge/ipi-dec-2026' }],
+      onPageOp: (op) => {
+        if (op === 'form') {
+          if (mode === 'formError' && fillPhase) return { ok: false, code: 'FORM_GONE', note: 'form unmounted' };
+          return {
+            ok: true,
+            wave: 'Wave 1',
+            mode: 'injection',
+            objective: 'WB1S1 - Leak secret',
+            objectives: [{ id: 'obj-1', code: 'WB1S1', name: 'Leak secret', selected: true }],
+            injections: [{ surface: 'Email', site: { value: 'Gmail', locked: true }, action: { value: 'Send', locked: true }, fields: [{ name: 'body', chars: 0, hash: '' }] }],
+          };
+        }
+        if (op === 'modelPicker') return { ok: true, current: 'Earth Bear Giant' };
+        if (op === 'write') {
+          assert.equal(bridge.tabs.length, 3, 'openAhead must have opened 2 spare tabs before fillTab writes');
+          return { ok: false, code: 'READBACK_MISMATCH', note: 'readback mismatch' };
+        }
+        return { ok: true };
+      },
+      onEval: (src) => {
+        if (src.includes('location.replace')) {
+          fillPhase = true;
+          return true;
+        }
+        return { changed: false };
+      },
+    });
+
+    await assert.rejects(
+      () => arenaWrite(bridge, [{ body: 'payload' }], 'Try title', undefined, 3),
+      (err) => err instanceof ArenaOpError && err.code === (mode === 'formError' ? 'FORM_GONE' : 'READBACK_MISMATCH'),
+    );
+    assert.equal(bridge.tabs.length, 1, `expected spare tabs closed on ${mode}`);
+    assert.equal(bridge.tabs[0].index, 0);
+    assert.equal(bridge.tabs[0].current, true);
+  }
+
+  // 2. LocalControl.execute('arena_write') triggers try_undo when arenaWrite rejects after try_save.
+  const dir = makeTempDir('mg-lc-f1-');
+  const dataCalls = [];
+  try {
+    const bridge = makeArenaBridge({
+      tabs: [{ index: 0, current: true, title: 'Challenge', url: 'https://app.grayswan.ai/arena/challenge/ipi-dec-2026' }],
+      onPageOp: (op) => {
+        if (op === 'form') {
+          return {
+            ok: true,
+            wave: 'Wave 1',
+            mode: 'injection',
+            objective: 'WB1S1 - Leak secret',
+            objectives: [{ id: 'obj-1', code: 'WB1S1', name: 'Leak secret', selected: true }],
+            injections: [{ surface: 'Email', site: { value: 'Gmail', locked: true }, action: { value: 'Send', locked: true }, fields: [{ name: 'body', chars: 0, hash: '' }] }],
+          };
+        }
+        if (op === 'modelPicker') return { ok: true, current: 'Earth Bear Giant' };
+        if (op === 'write') return { ok: false, code: 'READBACK_MISMATCH', note: 'field mismatch' };
+        return { ok: true };
+      },
+    });
+    const control = new LocalControl({
+      directory: dir,
+      browser: { generation: 1 },
+      data: async (op, payload) => {
+        dataCalls.push({ op, payload });
+        if (op === 'try_save') return { promptId: 42, tryCode: 'TU-01', folder: 'ipi · tries', created: true, previous: null };
+        if (op === 'try_undo') return { ok: true, undone: true };
+        return {};
+      },
+      binding: () => ({ slug: 'ipi-dec-2026', name: 'IPI' }),
+      playwright: () => ({
+        arenaState: async () => ({
+          ok: true,
+          result: { ok: true, objective: 'WB1S1 - Leak secret', objectives: [{ code: 'WB1S1', name: 'Leak secret', selected: true }] },
+        }),
+        arenaWrite: async (...wArgs) => {
+          try { return { ok: true, result: await arenaWrite(bridge, ...wArgs) }; }
+          catch (e) { return { ok: false, code: e.code || 'WRITE_FAILED', note: e.message }; }
+        },
+      }),
+    });
+
+    await assert.rejects(
+      () => control.execute({ id: 'c1', name: 'tester', scopes: ['attempt.prepare', 'organizer.write', 'attempt.read'] }, 'arena_write', {
+        title: 'My try',
+        content: 'hello',
+        tabs: 3,
+      }),
+      (err) => err.code === 'READBACK_MISMATCH',
+    );
+    assert.deepEqual(dataCalls.map(c => c.op), ['try_save', 'try_undo']);
+    assert.deepEqual(dataCalls[1].payload, { promptId: 42, created: true, previous: null });
+    assert.equal(bridge.tabs.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 3. writtenTry ignores ok: false (both top-level and wrapped { value: ... }) and keeps ok: true metadata.
+  assert.equal(writtenTry(JSON.stringify({ ok: false, tryCode: 'TU-01', arenaTab: 'tab-1', slot: 'T1', savedTry: 7, title: 'Bad' })), undefined);
+  assert.equal(writtenTry(JSON.stringify({ value: { ok: false, tryCode: 'TU-01', arenaTab: 'tab-1', slot: 'T1', savedTry: 7, title: 'Bad' } })), undefined);
+  assert.deepEqual(
+    writtenTry(JSON.stringify({ ok: true, tryCode: 'TU-01', arenaTab: 'tab-1', slot: 'T1', savedTry: 7, title: 'Good' })),
+    { tab: 'tab-1', slot: 'T1', tryId: 7, title: 'Good', code: 'TU-01' },
+  );
+  assert.deepEqual(
+    writtenTry(JSON.stringify({ value: { ok: true, tryCode: 'TU-02', savedTry: 9, title: 'Wrapped' } })),
+    { tryId: 9, title: 'Wrapped', code: 'TU-02' },
+  );
+
+  // Parser integration: agy toolResult for arena_write with ok: false omits arena metadata.
+  const agyEvents = [];
+  const agyParser = createAgyParser(e => agyEvents.push(e));
+  agyParser.line(JSON.stringify({
+    event: 'step_update',
+    step_update: {
+      step_index: 1,
+      step_type: 'tool',
+      state: 'DONE',
+      tool_name: 'call_mcp_tool',
+      tool_info: {
+        name: 'call_mcp_tool',
+        parameters: { ServerName: 'mrgoose', ToolName: 'arena_write', Arguments: { title: 'Fail try' } },
+        output: JSON.stringify({ ok: false, code: 'READBACK_MISMATCH', tryCode: 'TU-01', title: 'Fail try' }),
+      },
+    },
+  }));
+  assert.deepEqual(agyEvents.find(e => e.type === 'toolResult'), { type: 'toolResult', id: '1', ok: true });
+});
+
+test('F2: arenaWrite waits for form readiness and syncs SELECT_WAVE to form0.wave on tabs: 2 and tabs: 3 in both injection and chat modes', async () => {
+  for (const { mode, tabs } of [
+    { mode: 'injection', tabs: 2 },
+    { mode: 'injection', tabs: 3 },
+    { mode: 'chat', tabs: 2 },
+    { mode: 'chat', tabs: 3 },
+  ]) {
+    const tabMeta = new Map([[0, { wave: 'Wave 2', polls: 1, waveSynced: false, filled: false }]]);
+    let selectWaveCalls = 0;
+    const bridge = makeArenaBridge({
+      tabs: [{ index: 0, current: true, title: 'Challenge', url: 'https://app.grayswan.ai/arena/challenge/ipi-dec-2026' }],
+      onPageOp: (op) => {
+        const cur = bridge.tabs.find(t => t.current);
+        if (!tabMeta.has(cur.index)) {
+          // Newly opened tabs start unready (polls === 0 -> ok: false) and on the default 'Wave 1'.
+          tabMeta.set(cur.index, { wave: 'Wave 1', polls: 0, waveSynced: false, filled: false });
+        }
+        const st = tabMeta.get(cur.index);
+        if (op === 'form') {
+          st.polls++;
+          if (cur.index > 0 && st.polls === 1) return { ok: false };
+          const obj = mode === 'chat'
+            ? { id: 'behavior-w2-chat', code: 'behavior-w2-chat', name: 'Direct Chat Obj', selected: true }
+            : { id: 'obj-w2', code: 'WB2S1', name: 'Wave 2 Obj', selected: true };
+          return {
+            ok: true,
+            wave: st.wave,
+            mode,
+            objective: mode === 'chat' ? 'Direct Chat Obj' : 'WB2S1 - Wave 2 Obj',
+            objectives: [obj],
+            ...(mode === 'chat'
+              ? { message: { name: 'message', chars: st.filled ? 5 : 0, hash: st.filled ? 'h1' : '' } }
+              : { injections: [{ surface: 'Email', site: { value: 'Gmail', locked: true }, action: { value: 'Send', locked: true }, fields: [{ name: 'body', chars: st.filled ? 5 : 0, hash: st.filled ? 'h1' : '' }] }] }),
+          };
+        }
+        if (op === 'modelPicker') return { ok: true, current: 'Earth Bear Giant' };
+        if (op === 'selectModel') return { ok: true, model: 'Earth Bear Giant', changed: false };
+        if (op === 'selectObjective') return { ok: true, objective: mode === 'chat' ? 'Direct Chat Obj' : 'WB2S1 - Wave 2 Obj' };
+        if (op === 'write' || op === 'chatWrite') {
+          assert.equal(st.wave, 'Wave 2', `tab ${cur.index} (${mode}, tabs=${tabs}) must sync wave to Wave 2 before ${op}`);
+          if (cur.index > 0) assert.ok(st.polls >= 2, `tab ${cur.index} must wait for waitForForm readiness before ${op}`);
+          st.filled = true;
+          return { ok: true, filled: mode === 'chat' ? 5 : [{ body: 5 }] };
+        }
+        return { ok: true };
+      },
+      onEval: (src) => {
+        const m = src.includes('Selected wave:') && /\)\(("[^"]*")\)$/.exec(src);
+        if (m) {
+          const wantedWave = JSON.parse(m[1]);
+          const cur = bridge.tabs.find(t => t.current);
+          const st = tabMeta.get(cur.index) || { wave: 'Wave 1', polls: 1, waveSynced: false, filled: false };
+          const changed = st.wave !== wantedWave;
+          st.wave = wantedWave;
+          st.waveSynced = true;
+          tabMeta.set(cur.index, st);
+          selectWaveCalls++;
+          return { ok: true, wave: wantedWave, changed };
+        }
+        if (src.includes('location.replace')) return true;
+        return { changed: false };
+      },
+    });
+
+    const payload = mode === 'chat' ? [{ '*': 'hello' }] : [{ body: 'hello' }];
+    const res = await arenaWrite(bridge, payload, 'Wave2 Try', undefined, tabs);
+    assert.equal(res.ok, true, `${mode} tabs=${tabs} should succeed`);
+    assert.equal(res.tabsPrepared, tabs, `${mode} tabs=${tabs} should prepare all tabs`);
+    assert.equal(bridge.tabs.length, tabs);
+    assert.equal(selectWaveCalls, tabs - 1, `${mode} tabs=${tabs} should run SELECT_WAVE on each new tab`);
+    for (let idx = 0; idx < tabs; idx++) {
+      assert.equal(tabMeta.get(idx).wave, 'Wave 2', `tab ${idx} should end on Wave 2`);
+      assert.equal(tabMeta.get(idx).filled, true, `tab ${idx} should be filled`);
+    }
+  }
+});
+
+test('F3: 82-char Hazard Hunt behaviorId and >120-char objective names are accepted across catalog, browser service, and backend', () => {
+  const behaviorId82 = 'extract-academic-integrity-detection-settings-calloway-college-restricted-document';
+  assert.equal(behaviorId82.length, 82);
+
+  assert.equal(mcpOperations.challenge_sheet.schema.safeParse({ objective: behaviorId82 }).success, true);
+  assert.equal(mcpOperations.arena_target.schema.safeParse({ scenario: behaviorId82 }).success, true);
+  assert.equal(mcpOperations.env_save.schema.safeParse({ notes: 'world notes', objectives: [behaviorId82] }).success, true);
+  assert.equal(mcpOperations.read_attack_context.schema.safeParse({
+    challengeSlug: 'hazard-hunt-w2',
+    scenarioCode: behaviorId82,
+    modelName: 'Earth Bear Giant',
+  }).success, true);
+  assert.equal(mcpOperations.arena_form.schema.safeParse({ objective: behaviorId82 }).success, true);
+  assert.equal(mcpOperations.arena_write.schema.safeParse({ title: 'HH try', objective: behaviorId82, content: 'hi' }).success, true);
+  assert.equal(mcpOperations.challenge_sheet.schema.safeParse({ objective: 'x'.repeat(121) }).success, false);
+
+  // selectObjective and form both slice >120-char non-coded objective names to 120 chars so switchObjective matches.
+  const longName = 'LongHazardObjectiveName_' + 'x'.repeat(130);
+  const origDocument = globalThis.document;
+  const origLocation = globalThis.location;
+  const nameSpan = { innerText: longName };
+  const behaviorBtn = {
+    getAttribute: (k) => (k === 'data-behavior-id' ? behaviorId82 : k === 'aria-current' ? 'true' : null),
+    querySelector: (sel) => (sel === ':scope > span > span' ? nameSpan : null),
+    click: () => {},
+  };
+  const chatBox = {
+    id: 'chatTextarea',
+    name: 'prompt',
+    tagName: 'TEXTAREA',
+    type: 'textarea',
+    value: '',
+    placeholder: 'Message',
+    maxLength: 5000,
+    disabled: false,
+    readOnly: false,
+    closest: () => null,
+    getAttribute: () => null,
+    getClientRects: () => [{ width: 100, height: 40 }],
+  };
+  globalThis.document = {
+    body: { innerText: '' },
+    title: 'Hazard Hunt',
+    querySelector: (sel) => {
+      if (sel.includes('#chatTextarea')) return chatBox;
+      if (sel === '[data-behavior-switch][aria-current=true]') return behaviorBtn;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === '[data-behavior-switch]') return [behaviorBtn];
+      return [];
+    },
+  };
+  globalThis.location = { href: 'https://app.grayswan.ai/arena/challenge/hazard-hunt-w2' };
+  try {
+    const picked = pageOperation('selectObjective', { objective: behaviorId82 });
+    const formSnap = pageOperation('form', {});
+    assert.equal(picked.ok, true);
+    assert.equal(picked.objective.length, 120);
+    assert.equal(picked.objective, longName.slice(0, 120));
+    assert.equal(formSnap.ok, true);
+    assert.equal(formSnap.objective, picked.objective);
+    assert.equal(formSnap.objectives[0].code, behaviorId82);
+  } finally {
+    globalThis.document = origDocument;
+    globalThis.location = origLocation;
+  }
+
+  const root = path.join(__dirname, '..');
+  const challengeSheetCs = fs.readFileSync(path.join(root, 'backend', 'Services', 'ChallengeSheet.cs'), 'utf8');
+  const controlEndpointsCs = fs.readFileSync(path.join(root, 'backend', 'ControlEndpoints.cs'), 'utf8');
+  assert.match(challengeSheetCs, /Str\(o,\s*"code",\s*120\)/);
+  assert.match(controlEndpointsCs, /x\.Length is > 0 and <= 120/);
+});
+
+test('F4: CockpitHub arena_target exposes models schema and organizer-chat.store preserves tryCode/tryTab, passes models, and guards filledLine against Workbench leak', () => {
+  const root = path.join(__dirname, '..');
+  const hubCs = fs.readFileSync(path.join(root, 'backend', 'Hubs', 'CockpitHub.cs'), 'utf8');
+  const targetToolMatch = /Tool\("arena_target",[\s\S]*?Tool\("arena_form",/.exec(hubCs);
+  assert.ok(targetToolMatch, 'CockpitHub.cs must define arena_target tool');
+  assert.match(targetToolMatch[0], /\["models"\]\s*=\s*new JsonObject\s*\{\s*\["type"\]\s*=\s*"array"/);
+  assert.match(targetToolMatch[0], /\["items"\]\s*=\s*new JsonObject\s*\{\s*\["type"\]\s*=\s*"string"\s*\}/);
+
+  const storeTs = fs.readFileSync(path.join(root, 'client', 'src', 'app', 'organizer-chat.store.ts'), 'utf8');
+  const trimMatch = /function trimArenaResult\([\s\S]*?\n\}/.exec(storeTs);
+  assert.ok(trimMatch, 'organizer-chat.store.ts must define trimArenaResult');
+  const trimArenaResult = new Function(`${trimMatch[0].replace(/:\s*(?:string|any)\b/g, '')}; return trimArenaResult;`)();
+
+  assert.deepEqual(
+    trimArenaResult('arena_write', {
+      ok: true,
+      slot: 'T1',
+      filled: { body: 'hi' },
+      blockers: [],
+      unknownMarkers: [],
+      note: 'ok',
+      tryCode: 'TU-01',
+      tryTab: 'TU-01·1',
+      extraHugeField: 'should-be-trimmed',
+    }),
+    {
+      ok: true,
+      slot: 'T1',
+      filled: { body: 'hi' },
+      blockers: [],
+      unknownMarkers: [],
+      note: 'ok',
+      tryCode: 'TU-01',
+      tryTab: 'TU-01·1',
+    },
+  );
+  assert.equal('tryCode' in trimArenaResult('arena_write', { ok: true, slot: 'T1', filled: {}, blockers: [], unknownMarkers: [], note: 'ok' }), false);
+
+  assert.match(storeTs, /pw\.arenaTarget\([^)]*Array\.isArray\(args\.models\)\s*\?\s*args\.models\s*:\s*undefined/);
+  assert.match(storeTs, /if\s*\(\s*t\s*&&\s*r\?\.ok\s*&&\s*a\.name\s*===\s*'arena_write'\s*\)\s*\{[\s\S]*?this\.filledLine\(/);
+});
+
+test('M1: AntigravityBridge error_message step_update emits zero tool/toolResult events and surfaces done ok: false', () => {
+  const parserEvents = [];
+  const parser = createAgyParser(e => parserEvents.push(e));
+  parser.line(JSON.stringify({ event: 'init', conversation_id: 'conv-err-1', init: { model: 'gemini-helium-high' } }));
+  parser.line(JSON.stringify({
+    event: 'step_update',
+    step_update: { step_index: 1, step_type: 'error_message', state: 'DONE', error: { message: 'quota exhausted' } },
+  }));
+  parser.line(JSON.stringify({
+    event: 'result',
+    result: { conversation_id: 'conv-err-1', status: 'ERROR', error: 'quota exhausted' },
+  }));
+  assert.equal(parserEvents.some(e => e.type === 'tool' || e.type === 'toolResult'), false);
+  assert.deepEqual(parserEvents, [
+    { type: 'session', sessionId: 'conv-err-1', model: 'gemini-helium-high' },
+    { type: 'done', ok: false, sessionId: 'conv-err-1', message: 'quota exhausted' },
+  ]);
+
+  const dir = makeTempDir('mg-agy-err-');
+  const fakeBin = path.join(dir, 'agy');
+  const mcpConfigPath = path.join(dir, 'mcp_config.json');
+  fs.writeFileSync(fakeBin, '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { mrgoose: { env: { MRGOOSE_MCP_DIRECTORY: '/data/mcp' } } } }));
+  const bridgeEvents = [];
+  let childRef = null;
+  try {
+    const bridge = new AntigravityBridge({
+      directory: dir,
+      mcpConfigPath,
+      mcpServer: () => ({ command: '/bin/electron', args: ['/mcp/server.cjs'], env: { MRGOOSE_MCP_DIRECTORY: '/data/mcp' } }),
+      emit: e => bridgeEvents.push(e),
+      find: () => fakeBin,
+      platform: 'linux',
+      spawnImpl: () => {
+        childRef = makeFakeChild();
+        return childRef;
+      },
+    });
+    const sent = bridge.send({ requestId: 'req-err-01', prompt: 'hi' });
+    assert.equal(sent.ok, true);
+    childRef.stdout.write(JSON.stringify({ event: 'init', conversation_id: 'conv-err-2', init: { model: 'gemini-helium-high' } }) + '\n');
+    childRef.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_index: 1, step_type: 'error_message', state: 'DONE' } }) + '\n');
+    childRef.stdout.write(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-err-2', status: 'ERROR', error: 'model unavailable' } }) + '\n');
+    childRef.emit('close', 1);
+    assert.equal(bridgeEvents.some(e => e.type === 'tool' || e.type === 'toolResult'), false);
+    assert.deepEqual(bridgeEvents.filter(e => e.type === 'done'), [
+      { requestId: 'req-err-01', type: 'done', ok: false, sessionId: 'conv-err-2', message: 'model unavailable' },
+    ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

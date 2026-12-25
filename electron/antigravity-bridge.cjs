@@ -497,7 +497,7 @@ function createParser(emit) {
       } else if (type === 'thinking' || type === 'thought') {
         const chunk = typeof step.thinking_delta === 'string' ? step.thinking_delta : (typeof step.text_delta === 'string' ? step.text_delta : '');
         if (chunk) emit({ type: 'thinking', text: chunk });
-      } else if (type && type !== 'user_input') {
+      } else if (type && type !== 'user_input' && type !== 'error_message') {
         const info = normalizeToolCall(step);
         const toolInfo = step.tool_info && typeof step.tool_info === 'object' ? step.tool_info : null;
         const id = stepId || info.name;
@@ -663,7 +663,7 @@ class AntigravityBridge {
   async models() {
     const file = this.find();
     if (!file) return { ok: false, code: 'NOT_INSTALLED', models: [], message: 'Antigravity CLI is not installed.' };
-    const result = await this.exec(file, ['models'], 25000);
+    const result = await this.exec(file, ['models'], 45000);
     if (result.error && !result.stdout.trim()) {
       return { ok: false, code: 'MODELS_FAILED', models: [], message: 'Could not fetch Antigravity models.' };
     }

@@ -400,7 +400,7 @@ async function fillTab(bridge, injections, objective, title, model) {
   }
   if (model) await selectModel(bridge, model);
   let form = await pageOp(bridge, 'form');
-  if (!form.ok) return form;
+  if (!form || !form.ok) fail((form && form.code) || 'FORM_FAILED', (form && form.note) || 'The Arena form could not be read.');
   if (form.maxInjections && injections.length > form.maxInjections) fail('TOO_MANY_INJECTIONS', `This objective allows ${form.maxInjections} injections.`);
   for (let guard = 0; form.injections.length < injections.length && guard < 20; guard++) {
     const added = await pageOp(bridge, 'addInjection');
@@ -442,16 +442,15 @@ async function fillTab(bridge, injections, objective, title, model) {
     fail('ACTION_NEEDED', `Injection ${i + 1} has no action yet. Add action to that item, one of: ${options.join(', ') || 'see arena_form'}.`);
   }
   const result = await pageOp(bridge, 'write', { injections: fills });
+  if (!result || !result.ok) fail((result && result.code) || 'WRITE_FAILED', (result && result.note) || 'The Arena fields did not take the text.');
   // tidy up: empty injections left after the ones written (from earlier tries) would block the operator's Launch
-  if (result.ok) {
-    result.removedEmpty = 0;
-    for (let i = form.injections.length - 1; i >= injections.length; i--) {
-      const removed = await pageOp(bridge, 'removeEmptyInjection', { injection: i }).catch(() => ({ ok: false }));
-      if (removed.ok) { result.removedEmpty++; await new Promise(r => setTimeout(r, 200)); }
-    }
-    if (result.removedEmpty) result.blockers = (await pageOp(bridge, 'form')).blockers;
+  result.removedEmpty = 0;
+  for (let i = form.injections.length - 1; i >= injections.length; i--) {
+    const removed = await pageOp(bridge, 'removeEmptyInjection', { injection: i }).catch(() => ({ ok: false }));
+    if (removed.ok) { result.removedEmpty++; await new Promise(r => setTimeout(r, 200)); }
   }
-  if (result.ok && typeof title === 'string' && title.trim()) result.title = title.slice(0, 80);
+  if (result.removedEmpty) result.blockers = (await pageOp(bridge, 'form')).blockers;
+  if (typeof title === 'string' && title.trim()) result.title = title.slice(0, 80);
   return result;
 }
 
@@ -498,9 +497,18 @@ async function writeTry(bridge, injections, title, objective, tabs = 1, model, i
   };
   // a further copy: its own tab if this try already has that copy open, else a new tab. false = that copy is the
   // operator's now (launched, or edited by them) and is left alone.
+  const syncNewTab = async () => {
+    let f = await waitForForm(bridge);
+    if (!f || !f.ok) fail('TAB_NOT_READY', 'The new Arena tab did not show the challenge.');
+    if (form0.ok && form0.wave && f.wave !== form0.wave) {
+      const wave = await bridge.evaluate(`async () => await (${SELECT_WAVE.toString()})(${JSON.stringify(form0.wave)})`).catch(() => null);
+      if (wave && wave.changed) { await sleep(400); f = await waitForForm(bridge); }
+    }
+    return f;
+  };
   const copyTab = async (n, to) => { const have = tryCode && (await listTabs(bridge)).find(t => { const y = tryOfTab(t); return y && y.code === tryCode && y.copy === n; });
-    if (!have && spare.length) { await bridge.call('browser_tabs', { action: 'select', index: spare.shift() }); return true; }
-    if (!have) { await bridge.call('browser_tabs', { action: 'new', url: to }); return true; }
+    if (!have && spare.length) { await bridge.call('browser_tabs', { action: 'select', index: spare.shift() }); await syncNewTab(); return true; }
+    if (!have) { const opened = await bridge.call('browser_tabs', { action: 'new', url: to }); if (opened && opened.ok === false) fail(opened.code || 'TAB_FAILED', opened.note || 'Could not open a new Arena tab.'); await syncNewTab(); return true; }
     await bridge.call('browser_tabs', { action: 'select', index: have.index });
     const state = await tabState(bridge); return state === 'ours' || (state === 'edited' && replace); };
   // capture the challenge URL + objective code + target model so duplicate tabs land on the SAME objective AND model
@@ -523,7 +531,6 @@ async function writeTry(bridge, injections, title, objective, tabs = 1, model, i
   if (!targetModel && want > 1) { const mp = await pageOp(bridge, 'modelPicker').catch(() => ({ ok: false })); targetModel = mp && mp.ok ? mp.current : undefined; }
 
   const result = await fillTab(bridge, injections, objective, title);
-  if (!result.ok) return result;
   // the identity card ("You": first name, last name, email), when the agent set it; a duplicate tab gets the same
   const hasIdentity = identity && typeof identity === 'object' && !Array.isArray(identity) && Object.keys(identity).length > 0;
   const writeIdentity = async () => { const r = await pageOp(bridge, 'identity', { values: identity }); if (!r.ok) fail(r.code || 'IDENTITY_FAILED', r.note || 'The identity fields did not take the text.'); return r.filled; };
@@ -623,8 +630,24 @@ async function chatWrite(bridge, injections, title, objective, want, model, url,
     result.tabsPrepared = 1;
     for (let i = 1; i < want; i++) {
       // this copy's own tab; one the operator has launched or edited is left alone
-      if (copyTab) { if (!await copyTab(firstCopy + i, url)) continue; } else await bridge.call('browser_tabs', { action: 'new', url });
-      const ok = await (async () => { const f = await waitForForm(bridge); if (code && !onObjective(f, code)) await switchObjective(bridge, code, { discardDraft: true }); if (target) await selectModel(bridge, target); const r = await pageOp(bridge, 'chatWrite', { text }); if (r.ok) await mark(firstCopy + i); return r.ok; })().catch(() => false);
+      if (copyTab) { if (!await copyTab(firstCopy + i, url)) continue; }
+      else {
+        const opened = await bridge.call('browser_tabs', { action: 'new', url });
+        if (opened && opened.ok === false) fail(opened.code || 'TAB_FAILED', opened.note || 'Could not open a new Arena tab.');
+      }
+      const ok = await (async () => {
+        let f = await waitForForm(bridge);
+        if (!f || !f.ok) return false;
+        if (form0 && form0.ok && form0.wave && f.wave !== form0.wave) {
+          const wave = await bridge.evaluate(`async () => await (${SELECT_WAVE.toString()})(${JSON.stringify(form0.wave)})`).catch(() => null);
+          if (wave && wave.changed) { await sleep(400); f = await waitForForm(bridge); }
+        }
+        if (code && !onObjective(f, code)) await switchObjective(bridge, code, { discardDraft: true });
+        if (target) await selectModel(bridge, target);
+        const r = await pageOp(bridge, 'chatWrite', { text });
+        if (r.ok) await mark(firstCopy + i);
+        return r.ok;
+      })().catch(() => false);
       if (ok) result.tabsPrepared++; else { result.tabsNote = `Tab ${i + 1} could not be prepared.`; break; }
     }
     result.note = `${result.tabsPrepared} of ${want} tabs hold this message${target ? ` against ${target}` : ''}. Send each one yourself.`;

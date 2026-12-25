@@ -41,7 +41,11 @@ function trimArenaResult(name: string, value: any): any {
       return { ...value, text: text.length > 3000 ? text.slice(0, 3000) + ' …(truncated; env_read offset for more)' : text };
     }
     if (name === 'arena_write' && value && typeof value === 'object') {
-      return { ok: value.ok, slot: value.slot, filled: value.filled, blockers: value.blockers, unknownMarkers: value.unknownMarkers, note: value.note };
+      return {
+        ok: value.ok, slot: value.slot, filled: value.filled, blockers: value.blockers, unknownMarkers: value.unknownMarkers, note: value.note,
+        ...(typeof value.tryCode === 'string' && value.tryCode ? { tryCode: value.tryCode } : {}),
+        ...(typeof value.tryTab === 'string' && value.tryTab ? { tryTab: value.tryTab } : {}),
+      };
     }
   } catch { /* fall through to the untrimmed value */ }
   return value;
@@ -504,11 +508,21 @@ export class OrganizerChatStore {
       const objective = typeof args.objective === 'string' ? args.objective : undefined;
       const r = a.name === 'arena_form' ? await pw.arenaForm(objective, turn)
         : a.name === 'arena_response' ? await pw.arenaResponse(turn)
-        : a.name === 'arena_target' ? await pw.arenaTarget(typeof args.scenario === 'string' ? args.scenario : undefined, typeof args.model === 'string' ? args.model : undefined, turn)
+        : a.name === 'arena_target' ? await pw.arenaTarget(typeof args.scenario === 'string' ? args.scenario : undefined, typeof args.model === 'string' ? args.model : undefined, turn, Array.isArray(args.models) ? args.models : undefined)
         : await pw.arenaWrite(args.injections, typeof args.title === 'string' ? args.title : undefined, objective, typeof args.tabs === 'number' ? args.tabs : undefined, typeof args.model === 'string' ? args.model : undefined,
           args.identity && typeof args.identity === 'object' && !Array.isArray(args.identity) ? args.identity : undefined,
           { followUp: args.followUp === true, copy: typeof args.copy === 'number' ? args.copy : undefined, replace: args.replace === true, turn });
       res = r?.ok ? { ok: true, note: JSON.stringify(trimArenaResult(a.name, r.result)) } : { ok: false, note: `${r?.code || 'ERROR'}: ${r?.note || ''}`.trim() };
+      if (t && r?.ok && a.name === 'arena_write') {
+        const w = r.result || {};
+        this.edit(t, v => [...v, this.filledLine({
+          title: typeof w.title === 'string' ? w.title : (typeof args.title === 'string' ? args.title : undefined),
+          tab: typeof w.tryTab === 'string' ? w.tryTab : (typeof w.arenaTab === 'string' ? w.arenaTab : undefined),
+          slot: typeof w.slot === 'string' ? w.slot : undefined,
+          tryId: Number.isInteger(w.savedTry) ? w.savedTry : undefined,
+          code: typeof w.tryCode === 'string' ? w.tryCode : undefined,
+        })]);
+      }
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     else if ((a.name === 'env_open' || a.name === 'env_read' || a.name === 'env_click') && (window.mrgoose?.playwright as any)?.envOpen) {

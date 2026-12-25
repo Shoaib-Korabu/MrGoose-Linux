@@ -106,7 +106,7 @@ public static class ControlEndpoints
                     // Saved for ONE scenario: the one the live copy was opened for. Its fingerprint (taken from the copy by
                     // Mr Goose) decides whether this is a world already known; which scenarios an agent lists does not.
                     var named = args.TryGetProperty("objectives", out var list) && list.ValueKind == JsonValueKind.Array
-                        ? list.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => (x.GetString() ?? "").Trim().ToUpperInvariant()).Where(x => x.Length is > 0 and <= 40).ToList() : new List<string>();
+                        ? list.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => (x.GetString() ?? "").Trim().ToUpperInvariant()).Where(x => x.Length is > 0 and <= 120).ToList() : new List<string>();
                     var scenarioHint = args.TryGetProperty("scenarioCode", out var sc) && sc.ValueKind == JsonValueKind.String ? sc.GetString() : null;
                     var print = args.TryGetProperty("fingerprint", out var fp) && fp.ValueKind == JsonValueKind.Array
                         ? fp.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").ToList() : new List<string>();

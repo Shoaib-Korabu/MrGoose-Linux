@@ -38,7 +38,7 @@ public static class ChallengeSheet
         int created = 0, updated = 0;
         foreach (var o in Arr(scan, "objectives"))
         {
-            var code = Str(o, "code", 40);
+            var code = Str(o, "code", 120);
             if (code.Length == 0) continue;
             var behaviorId = Str(o, "behaviorId", 200);
             var s = challenge.Scenarios.FirstOrDefault(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase))

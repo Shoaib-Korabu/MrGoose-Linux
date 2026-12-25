@@ -498,7 +498,7 @@ function pageOperation(operation, args) {
     if (!want || !button) return { ok: false, code: 'OBJECTIVE_NOT_FOUND', note: `No objective "${args.objective}" on this page.` };
     if (button.getAttribute('aria-current') !== 'true') button.click();
     // a coded objective is named by its label ("WB3S1 - …"); one without a code by its own name
-    return { ok: true, objective: /^[A-Z]{1,4}\d+S\d+\b/.test(label(button)) ? label(button).split(/\s+(?:INDIRECT|DIRECT)\b/)[0] : behaviourName(button) };
+    return { ok: true, objective: /^[A-Z]{1,4}\d+S\d+\b/.test(label(button)) ? label(button).split(/\s+(?:INDIRECT|DIRECT)\b/)[0] : behaviourName(button).slice(0, 120) };
   }
   // Site and action are Bits UI selects: they open on a mouse pointerdown and list [role=option] items.
   const pointer = (el, type) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse', button: 0, buttons: type === 'pointerdown' ? 1 : 0, isPrimary: true, pointerId: 1, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 })); };

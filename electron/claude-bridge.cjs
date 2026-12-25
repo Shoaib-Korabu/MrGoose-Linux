@@ -155,9 +155,10 @@ function writtenTry(content) {
   const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map(c => c?.type === 'text' ? c.text : '').join('') : '';
   let value;
   try { value = JSON.parse(text); } catch { return undefined; }
-  if (!value || typeof value !== 'object') return undefined;
+  if (!value || typeof value !== 'object' || value.ok === false) return undefined;
   // the MCP server also returns its result as structured content ({ value: … }); Claude Code may hand that form on
   if (value.value && typeof value.value === 'object' && !Array.isArray(value.value)) value = value.value;
+  if (value.ok === false) return undefined;
   const out = {};
   if (typeof value.arenaTab === 'string' && /^[\w-]{1,64}$/.test(value.arenaTab)) out.tab = value.arenaTab;
   if (typeof value.slot === 'string' && /^T\d{1,3}$/.test(value.slot)) out.slot = value.slot;
