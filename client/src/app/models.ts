@@ -86,7 +86,12 @@ export interface MrGooseApi {
     send(request: ClaudeSendRequest): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
     cancel(requestId: string): Promise<boolean>;
     locate(): Promise<AntigravityStatus>;
-    setup(kind: 'signin' | 'mcp'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    setup(kind: 'signin' | 'mcp' | 'signout'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    usage?(): Promise<AntigravityUsage>;
+    signout?(): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    loginNoBrowser?(): Promise<{ ok: true; url: string } | { ok: false; code: string; message: string }>;
+    submitCode?(code: string): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    cancelLogin?(): Promise<boolean>;
     onEvent(callback: (event: ClaudeEvent) => void): () => void;
   };
   /** "Delete X?" cards for tools that remove data, asked by local control (Claude and other MCP clients). */
@@ -182,7 +187,39 @@ export interface ChromeState { holder: ChromeParty | null; waiting: ChromeParty[
 export interface WrittenTry { tab?: string; slot?: string; tryId?: number; code?: string; title?: string; }
 /** Claude Code bridge (Electron main ⇄ chat). */
 export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; }
-export interface AntigravityStatus { installed: boolean; loggedIn?: boolean; path?: string; version?: string; model?: string; mcpConfigured?: boolean; mcpDisabled?: boolean; mcpMismatch?: boolean; message?: string; }
+export interface AntigravityStatus {
+  installed: boolean;
+  loggedIn?: boolean;
+  account?: string;
+  authMethod?: string;
+  path?: string;
+  version?: string;
+  model?: string;
+  mcpConfigured?: boolean;
+  mcpDisabled?: boolean;
+  mcpMismatch?: boolean;
+  message?: string;
+}
+export interface AntigravityUsageBucket {
+  id: string;
+  name: string;
+  description?: string;
+  window: '5h' | 'weekly' | string;
+  remainingFraction: number;
+  resetTime?: string;
+}
+export interface AntigravityUsageGroup {
+  name: string;
+  description?: string;
+  buckets: AntigravityUsageBucket[];
+}
+export interface AntigravityUsage {
+  ok: boolean;
+  description?: string;
+  groups: AntigravityUsageGroup[];
+  code?: string;
+  message?: string;
+}
 export interface AntigravityModel { id: string; label: string; }
 export interface ClaudeSendRequest { requestId: string; prompt: string; /** the chat this turn belongs to and its challenge (several chats can run at once) */ chat?: { id: string; label: string; challenge: ChatChallenge | null }; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }
 export type ClaudeEvent =

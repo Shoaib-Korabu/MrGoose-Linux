@@ -311,7 +311,10 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                   @if (!claudeStatus()?.loggedIn) { <button class="btn" [class.primary]="claudeStatus()?.installed" type="button" (click)="setupClaude('signin')" [disabled]="!claudeStatus()?.installed">Sign in</button> }
                 </li>
               </ol>
-              <p class="setup-foot">Each step opens a terminal window so you can see what runs; this card updates by itself. <button class="link" type="button" (click)="setOrgMode('direct')">Use an OpenRouter API key instead</button></p>
+              <p class="setup-foot">Each step opens a terminal window so you can see what runs; this card updates by itself. <button class="link" type="button" (click)="checkClaude()">Re-check</button>
+                @if (agyAvailable) { <button class="link" type="button" (click)="setOrgMode('antigravity')">Use Antigravity · Google instead</button> }
+                <button class="link" type="button" (click)="setOrgMode('direct')">Use an OpenRouter API key instead</button>
+              </p>
             </section>
           }
           @if (needsAntigravitySetup()) {
@@ -327,16 +330,50 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                 </li>
                 <li [class.done]="agyStatus()?.loggedIn">
                   <span class="tick" aria-hidden="true">{{ agyStatus()?.loggedIn ? '✓' : '2' }}</span>
-                  <span class="what">Sign in with your Google account</span>
-                  @if (!agyStatus()?.loggedIn) { <button class="btn" [class.primary]="agyStatus()?.installed" type="button" (click)="setupAgy('signin')" [disabled]="!agyStatus()?.installed">Sign in</button> }
+                  <span class="what">
+                    @if (agyStatus()?.loggedIn) {
+                      Signed in@if (agyStatus()?.account) { as {{ agyStatus()!.account }} }
+                      <mg-chip variant="lime" size="sm" style="margin-left:6px">{{ agyStatus()?.authMethod || 'Google OAuth' }}</mg-chip>
+                    } @else {
+                      Sign in with Google
+                    }
+                  </span>
+                  @if (!agyStatus()?.loggedIn) {
+                    <button class="btn" [class.primary]="agyStatus()?.installed" type="button" (click)="setupAgy('signin')" [disabled]="!agyStatus()?.installed || agyBusy()">Sign in with Google</button>
+                    @if (agyNoBrowserAvailable && agyStatus()?.installed && !agyNoBrowserOpen()) {
+                      <button class="link" type="button" (click)="startAgyNoBrowserLogin()" [disabled]="agyNoBrowserBusy()">No browser? Paste code</button>
+                    }
+                  }
                 </li>
+                @if (agyNoBrowserOpen() && !agyStatus()?.loggedIn) {
+                  <li style="flex-direction:column;align-items:stretch;gap:8px">
+                    @if (agyNoBrowserUrl()) {
+                      <span class="dim" style="font-size:var(--fs-sm)">Open this Google sign-in link, then paste the authorization code below:</span>
+                      <div class="key-row">
+                        <input class="input mono" type="text" [value]="agyNoBrowserUrl()" readonly aria-label="Google sign-in URL" />
+                        <button class="btn" type="button" (click)="openAgyAuthUrl(agyNoBrowserUrl())">Open link</button>
+                      </div>
+                    } @else {
+                      <span class="dim" style="font-size:var(--fs-sm)">Starting headless Google sign-in…</span>
+                    }
+                    <form class="key-row" (submit)="submitAgyNoBrowserCode($event)">
+                      <input class="input" type="text" name="agyNoBrowserCode" [(ngModel)]="agyNoBrowserCode" placeholder="Paste authorization code" aria-label="Authorization code" autocomplete="off" spellcheck="false" />
+                      <button class="btn primary" type="submit" [disabled]="!agyNoBrowserCode.trim() || agyNoBrowserBusy() || !agyNoBrowserUrl()">{{ agyNoBrowserBusy() ? 'Verifying…' : 'Submit' }}</button>
+                      <button class="btn ghost" type="button" (click)="cancelAgyNoBrowserLogin()">Cancel</button>
+                    </form>
+                    @if (agyNoBrowserError()) { <p style="color:var(--red);font-size:var(--fs-sm);margin:0" role="alert">{{ agyNoBrowserError() }}</p> }
+                  </li>
+                }
                 <li [class.done]="agyStatus()?.mcpConfigured">
                   <span class="tick" aria-hidden="true">{{ agyStatus()?.mcpConfigured ? '✓' : '3' }}</span>
-                  <span class="what">@if (agyStatus()?.mcpDisabled) { Enable Mr Goose MCP in agy } @else if (agyStatus()?.mcpMismatch) { Reconnect Mr Goose MCP to this install } @else { Connect Mr Goose MCP server }</span>
-                  @if (!agyStatus()?.mcpConfigured) { <button class="btn" [class.primary]="agyStatus()?.installed && agyStatus()?.loggedIn" type="button" (click)="setupAgy('mcp')" [disabled]="!agyStatus()?.installed || agyBusy()">Connect MCP</button> }
+                  <span class="what">@if (agyStatus()?.mcpConfigured) { Mr Goose MCP connected } @else if (agyStatus()?.mcpDisabled) { Enable Mr Goose MCP in agy } @else if (agyStatus()?.mcpMismatch) { Reconnect Mr Goose MCP to this install } @else { Connect Mr Goose MCP server }</span>
+                  @if (!agyStatus()?.mcpConfigured) { <button class="btn" [class.primary]="agyStatus()?.installed && agyStatus()?.loggedIn" type="button" (click)="setupAgy('mcp')" [disabled]="!agyStatus()?.installed || agyBusy()">{{ agyStatus()?.mcpMismatch ? 'Reconnect MCP' : agyStatus()?.mcpDisabled ? 'Enable MCP' : 'Connect MCP' }}</button> }
                 </li>
               </ol>
-              <p class="setup-foot">Sign-in opens a terminal so you can see what runs; MCP connects directly through <span class="mono">agy mcp add</span>. <button class="link" type="button" (click)="setOrgMode('claude')">Use Claude Code instead</button></p>
+              <p class="setup-foot">Sign-in opens your browser via <span class="mono">agy login</span>; MCP connects through <span class="mono">agy mcp add</span>. <button class="link" type="button" (click)="checkAgy()">Re-check</button>
+                @if (claudeAvailable) { <button class="link" type="button" (click)="setOrgMode('claude')">Use Claude Code instead</button> }
+                <button class="link" type="button" (click)="setOrgMode('direct')">Use an OpenRouter API key instead</button>
+              </p>
             </section>
           }
           @if (needsKeySetup()) {
@@ -346,7 +383,10 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                 <input class="input" type="password" name="orKey" [(ngModel)]="keyDraft" placeholder="sk-or-…" aria-label="OpenRouter API key" autocomplete="off" />
                 <button class="btn primary" type="submit" [disabled]="!keyDraft.trim() || savingKey()">Save key</button>
               </form>
-              <p class="setup-foot">Get one at <span class="mono">openrouter.ai/keys</span>. It's stored encrypted on this computer.@if (backend.inElectron) { <button class="link" type="button" (click)="setOrgMode('claude')">Have a Claude subscription? Use Claude instead</button> }</p>
+              <p class="setup-foot">Get one at <span class="mono">openrouter.ai/keys</span>. It's stored encrypted on this computer.
+                @if (agyAvailable) { <button class="link" type="button" (click)="setOrgMode('antigravity')">Use Antigravity · Google instead</button> }
+                @if (claudeAvailable) { <button class="link" type="button" (click)="setOrgMode('claude')">Have a Claude subscription? Use Claude instead</button> }
+              </p>
             </section>
           }
           @if (orgMode() === 'claude' && addingModel()) {
@@ -573,6 +613,10 @@ export class OrganizerPage implements OnDestroy {
   // Direct = in-app organizer chat. MCP = an external model drives the organizer; chat is hidden, Files + Inspector stay live.
   // Claude = the operator's own Claude Code login answers in this chat through Mr Goose's MCP tools (desktop app only).
   // New users start on Claude in the desktop app (no API key needed); the browser preview has no bridge.
+  readonly claudeAvailable = !!window.mrgoose?.claude;
+  readonly agyAvailable = !!window.mrgoose?.antigravity;
+  readonly agyNoBrowserAvailable = !!window.mrgoose?.antigravity?.loginNoBrowser;
+
   readonly orgMode = signal<'direct' | 'claude' | 'antigravity' | 'mcp'>((() => {
     const fallback = window.mrgoose?.claude ? 'claude' : (window.mrgoose?.antigravity ? 'antigravity' : 'direct');
     try {
@@ -584,20 +628,26 @@ export class OrganizerPage implements OnDestroy {
     } catch { return fallback; }
   })());
   setOrgMode(m: 'direct' | 'claude' | 'antigravity' | 'mcp') {
+    if (m !== 'antigravity') this.cancelAgyNoBrowserFlow();
     this.orgMode.set(m); try { localStorage.setItem('mg.orgMode', m); } catch { /* */ }
     if (m === 'claude') void this.checkClaude();
     if (m === 'antigravity') void this.checkAgy();
   }
   readonly orgModeOptions: SegOption[] = [
     { value: 'direct', label: 'API', title: 'Chat here using an OpenRouter API key (pay per use)' },
-    { value: 'claude', label: 'Claude', disabled: !this.backend.inElectron, title: this.backend.inElectron ? 'Chat here; your own Claude Code login does the work through Mr Goose tools' : 'Available in the desktop app' },
-    { value: 'antigravity', label: 'Antigravity', disabled: !window.mrgoose?.antigravity, title: window.mrgoose?.antigravity ? 'Chat here; your own Google Antigravity CLI (agy) login does the work through Mr Goose MCP tools' : 'Available in the desktop app' },
+    { value: 'claude', label: 'Claude', disabled: !this.claudeAvailable, title: this.claudeAvailable ? 'Chat here; your own Claude Code login does the work through Mr Goose tools' : 'Available in the desktop app' },
+    { value: 'antigravity', label: 'Antigravity', disabled: !this.agyAvailable, title: this.agyAvailable ? 'Chat here; your own Google Antigravity CLI (agy) login does the work through Mr Goose MCP tools' : 'Available in the desktop app' },
     { value: 'mcp', label: 'MCP', title: 'An external client such as Claude Desktop drives Mr Goose over MCP' },
   ];
   readonly claudeStatus = signal<ClaudeStatus | null>(null);
   readonly agyStatus = signal<AntigravityStatus | null>(null);
   readonly agyModels = signal<AntigravityModel[]>([]);
   readonly agyBusy = signal(false);
+  readonly agyNoBrowserOpen = signal(false);
+  readonly agyNoBrowserUrl = signal('');
+  readonly agyNoBrowserBusy = signal(false);
+  readonly agyNoBrowserError = signal('');
+  agyNoBrowserCode = '';
   readonly agyModel = signal((() => { try { return localStorage.getItem('mg.agyModel') || ''; } catch { return ''; } })());
   setAgyModel(model: string) { this.agyModel.set(model); try { localStorage.setItem('mg.agyModel', model); } catch { /* */ } }
   readonly agyEffortOptions: SelectOption[] = [
@@ -663,18 +713,28 @@ export class OrganizerPage implements OnDestroy {
   }
   readonly claudeLabel = computed(() => { const s = this.claudeStatus(); return s?.installed ? `Claude Code${s.version ? ' ' + s.version : ''} · your login` : 'Claude Code'; });
   async locateClaude() {
-    try { this.claudeStatus.set(await window.mrgoose!.claude!.locate()); } catch { this.toast.err('Could not open the file picker'); }
+    const claude = window.mrgoose?.claude;
+    if (!claude) { this.toast.err('Claude Code is only available in the desktop app.'); return; }
+    try { this.claudeStatus.set(await claude.locate()); } catch { this.toast.err('Could not open the file picker'); }
   }
   async checkClaude() {
-    try { this.claudeStatus.set(await window.mrgoose!.claude!.status()); }
+    const claude = window.mrgoose?.claude;
+    if (!claude) return;
+    try { this.claudeStatus.set(await claude.status()); }
     catch { this.claudeStatus.set({ installed: false, message: 'Could not check for Claude Code.' }); }
   }
   async setupClaude(kind: 'install' | 'signin') {
-    const r = await window.mrgoose!.claude!.setup(kind);
-    if (!r.ok) this.toast.err(r.message);
+    const claude = window.mrgoose?.claude;
+    if (!claude) { this.toast.err('Claude Code is only available in the desktop app.'); return; }
+    try {
+      const r = await claude.setup(kind);
+      if (!r.ok) this.toast.err(r.message);
+    } catch { this.toast.err('Could not start Claude setup'); }
   }
   async locateAgy() {
-    try { this.agyStatus.set(await window.mrgoose!.antigravity!.locate()); } catch { this.toast.err('Could not open the file picker'); }
+    const agy = window.mrgoose?.antigravity;
+    if (!agy) { this.toast.err('Antigravity CLI is only available in the desktop app.'); return; }
+    try { this.agyStatus.set(await agy.locate()); } catch { this.toast.err('Could not open the file picker'); }
   }
   private agyChecking = false;
   async checkAgy() {
@@ -683,6 +743,7 @@ export class OrganizerPage implements OnDestroy {
     try {
       const s = await window.mrgoose.antigravity.status();
       this.agyStatus.set(s);
+      if (s.loggedIn) this.clearAgyNoBrowserState();
       if (s.installed && s.loggedIn && !this.agyModels().length) {
         const res = await window.mrgoose.antigravity.models();
         if (res.ok) this.agyModels.set(res.models);
@@ -694,12 +755,75 @@ export class OrganizerPage implements OnDestroy {
     }
   }
   async setupAgy(kind: 'signin' | 'mcp') {
+    const agy = window.mrgoose?.antigravity;
+    if (!agy) { this.toast.err('Antigravity CLI is only available in the desktop app.'); return; }
     if (kind === 'mcp') this.agyBusy.set(true);
     try {
-      const r = await window.mrgoose!.antigravity!.setup(kind);
+      const r = await agy.setup(kind);
       if (!r.ok) this.toast.err(r.message);
       else if (kind === 'mcp') { this.toast.ok('Connected Mr Goose MCP in Antigravity'); await this.checkAgy(); }
+    } catch {
+      this.toast.err('Could not start Antigravity setup');
     } finally { if (kind === 'mcp') this.agyBusy.set(false); }
+  }
+  private clearAgyNoBrowserState() {
+    this.agyNoBrowserOpen.set(false);
+    this.agyNoBrowserUrl.set('');
+    this.agyNoBrowserBusy.set(false);
+    this.agyNoBrowserError.set('');
+    this.agyNoBrowserCode = '';
+  }
+  private cancelAgyNoBrowserFlow() {
+    this.clearAgyNoBrowserState();
+    void window.mrgoose?.antigravity?.cancelLogin?.();
+  }
+  async startAgyNoBrowserLogin() {
+    const login = window.mrgoose?.antigravity?.loginNoBrowser;
+    if (!login) return;
+    this.agyNoBrowserOpen.set(true);
+    this.agyNoBrowserUrl.set('');
+    this.agyNoBrowserError.set('');
+    this.agyNoBrowserBusy.set(true);
+    this.agyNoBrowserCode = '';
+    try {
+      const r = await login();
+      if (r.ok) this.agyNoBrowserUrl.set(r.url);
+      else this.agyNoBrowserError.set(r.message);
+    } catch {
+      this.agyNoBrowserError.set('Could not start headless Google sign-in.');
+    } finally {
+      this.agyNoBrowserBusy.set(false);
+    }
+  }
+  async submitAgyNoBrowserCode(event: Event) {
+    event.preventDefault();
+    const submit = window.mrgoose?.antigravity?.submitCode;
+    const code = this.agyNoBrowserCode.trim();
+    this.agyNoBrowserCode = '';
+    if (!code || !submit || this.agyNoBrowserBusy()) return;
+    this.agyNoBrowserBusy.set(true);
+    this.agyNoBrowserError.set('');
+    try {
+      const r = await submit(code);
+      if (r.ok) {
+        this.clearAgyNoBrowserState();
+        await this.checkAgy();
+      } else {
+        this.agyNoBrowserError.set(r.message);
+      }
+    } catch {
+      this.agyNoBrowserError.set('Could not complete Google sign-in.');
+    } finally {
+      this.agyNoBrowserBusy.set(false);
+    }
+  }
+  cancelAgyNoBrowserLogin() {
+    this.cancelAgyNoBrowserFlow();
+  }
+  openAgyAuthUrl(url: string) {
+    if (!url) return;
+    if (window.mrgoose?.openUrl) void window.mrgoose.openUrl(url);
+    else window.open(url, '_blank', 'noopener,noreferrer');
   }
   /** Setup cards: shown only for the source in use, and only until it works. */
   readonly hasKey = signal<boolean | null>(null);
@@ -990,7 +1114,7 @@ export class OrganizerPage implements OnDestroy {
     this.stick = true;
     el.scrollTop = el.scrollHeight;
   }
-  ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); window.removeEventListener('focus', this.onFocus); }
+  ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); window.removeEventListener('focus', this.onFocus); this.cancelAgyNoBrowserFlow(); }
 
   send() {
     if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsClaudeSetup() || this.needsAntigravitySetup() || this.needsKeySetup()) return;
