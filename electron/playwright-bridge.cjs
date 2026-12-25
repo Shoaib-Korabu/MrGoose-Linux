@@ -44,7 +44,7 @@ function findChromePidLinux(profile, cachedPid = 0, fsImpl = fs) {
   const target = String(profile || '').replace(/\/+$/, '');
   if (!target) return 0;
   const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const collapsedDirRe = new RegExp(`(?:^|\\s)--user-data-dir[= ]${escapedTarget}\\/?(?:$|\\s(?:--|\\w+:))`);
+  const collapsedDirRe = new RegExp(`(?:^|\\s)--user-data-dir[= ]${escapedTarget}\\/?(?:\\s*$|\\s(?:--|\\w+:))`);
   const matches = (pid) => {
     try {
       const raw = fsImpl.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
@@ -91,43 +91,46 @@ async function raiseWithKwinDbus(pid, run, findTool, env) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   const qdbus = findTool('qdbus6', env) || findTool('qdbus', env);
   if (!qdbus) return false;
-  const scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrgoose-kwin-'));
-  const token = `${pid}_${Date.now()}_${randomBytes(4).toString('hex')}`;
-  const sentinelFile = path.join(scriptDir, 'sentinel.js');
-  const scriptFile = path.join(scriptDir, 'raise.js');
-  const sentinelName = `mrgoose_match_${token}`;
-  const scriptName = `mrgoose_raise_${token}`;
-  fs.writeFileSync(sentinelFile, '// marker\n', { mode: 0o600 });
-  // Integer PID validated above; safe to embed directly in KWin JS.
-  // The script unloads the sentinel only when a window matched, then unloads itself so Node can observe
-  // both completion and whether a window actually matched without racing unloadScript against execution.
-  fs.writeFileSync(
-    scriptFile,
-    [
-      'let matched = false;',
-      'try {',
-      '  const wins = typeof workspace.windowList === "function" ? workspace.windowList() : workspace.clientList();',
-      '  for (const w of wins) {',
-      `    if (w.pid === ${pid}) {`,
-      '      if (typeof w.minimized === "boolean" && w.minimized) w.minimized = false;',
-      '      if ("activeWindow" in workspace) workspace.activeWindow = w; else workspace.activeClient = w;',
-      '      matched = true;',
-      '    }',
-      '  }',
-      '} catch (_e) { /* leave matched as-is and finish */ }',
-      `const done = function() { callDBus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", ${JSON.stringify(scriptName)}); };`,
-      'if (matched) {',
-      `  callDBus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", ${JSON.stringify(sentinelName)}, done);`,
-      '} else {',
-      '  done();',
-      '}',
-      '',
-    ].join('\n'),
-    { mode: 0o600 },
-  );
+  let scriptDir = null;
+  let sentinelName = null;
+  let scriptName = null;
   let sentinelLoaded = false;
   let raiseLoaded = false;
   try {
+    scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrgoose-kwin-'));
+    const token = `${pid}_${Date.now()}_${randomBytes(4).toString('hex')}`;
+    const sentinelFile = path.join(scriptDir, 'sentinel.js');
+    const scriptFile = path.join(scriptDir, 'raise.js');
+    sentinelName = `mrgoose_match_${token}`;
+    scriptName = `mrgoose_raise_${token}`;
+    fs.writeFileSync(sentinelFile, '// marker\n', { mode: 0o600 });
+    // Integer PID validated above; safe to embed directly in KWin JS.
+    // The script unloads the sentinel only when a window matched, then unloads itself so Node can observe
+    // both completion and whether a window actually matched without racing unloadScript against execution.
+    fs.writeFileSync(
+      scriptFile,
+      [
+        'let matched = false;',
+        'try {',
+        '  const wins = typeof workspace.windowList === "function" ? workspace.windowList() : workspace.clientList();',
+        '  for (const w of wins) {',
+        `    if (w.pid === ${pid}) {`,
+        '      if (typeof w.minimized === "boolean" && w.minimized) w.minimized = false;',
+        '      if ("activeWindow" in workspace) workspace.activeWindow = w; else workspace.activeClient = w;',
+        '      matched = true;',
+        '    }',
+        '  }',
+        '} catch (_e) { /* leave matched as-is and finish */ }',
+        `const done = function() { callDBus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", ${JSON.stringify(scriptName)}); };`,
+        'if (matched) {',
+        `  callDBus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", ${JSON.stringify(sentinelName)}, done);`,
+        '} else {',
+        '  done();',
+        '}',
+        '',
+      ].join('\n'),
+      { mode: 0o600 },
+    );
     const sentinelId = await run(qdbus, ['org.kde.KWin', '/Scripting', 'loadScript', sentinelFile, sentinelName]);
     if (!/^\d+$/.test((sentinelId || '').trim())) return false;
     sentinelLoaded = true;
@@ -152,10 +155,14 @@ async function raiseWithKwinDbus(pid, run, findTool, env) {
     if (sentinelState === null) return false;
     if (sentinelState.trim() === 'false') { sentinelLoaded = false; return true; }
     return false;
+  } catch {
+    return false;
   } finally {
-    if (raiseLoaded) await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', scriptName]);
-    if (sentinelLoaded) await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', sentinelName]);
-    try { fs.rmSync(scriptDir, { recursive: true, force: true }); } catch { /* already gone */ }
+    if (raiseLoaded && scriptName) await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', scriptName]);
+    if (sentinelLoaded && sentinelName) await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', sentinelName]);
+    if (scriptDir) {
+      try { fs.rmSync(scriptDir, { recursive: true, force: true }); } catch { /* already gone */ }
+    }
   }
 }
 

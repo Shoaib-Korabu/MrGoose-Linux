@@ -58,7 +58,7 @@ Useful Linux environment overrides:
 - `TERMINAL` — override terminal emulator used for guided CLI sign-in/install scripts.
 - `MRGOOSE_DISABLE_SANDBOX=1` / `MRGOOSE_PLAYWRIGHT_NO_SANDBOX=1` — opt-in only for containerized environments without user namespaces.
 
-**Antigravity (`agy`).** Select **Antigravity** in Chat or Break Workbench. Setup checks that `agy` is installed, signed in (`agy login`), and connected to Mr Goose's MCP server (one-click `agy mcp add`). Each turn runs `agy --no-server --input-format stream-json --output-format stream-json` with a session-only `--settings` policy restricting tools to `mcp(mrgoose/*)` and denying built-in non-MCP tools (shell, file read/search/write, browser, web, subagents, resources) and other configured MCP servers.
+**Antigravity (`agy`).** Select **Antigravity** in Chat or Break Workbench. Setup checks that `agy` is installed, signed in (`agy login`), and connected to Mr Goose's MCP server (one-click `agy mcp add`). Each turn runs `agy --no-server --input-format stream-json --output-format stream-json` with two layers of isolation: a session-only `--settings` policy allowing `mcp(mrgoose/*)` and denying `agy`'s canonical actions (`command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`) plus other configured MCP servers (global, plugin, `plugins.json`, and workspace configs), and a `.agents/hooks.json` `PreToolUse` allowlist hook permitting only `call_mcp_tool` targeting `mrgoose` (and `finish`).
 
 **Windows.** Run `MrGoose-<version>-win-x64-Setup.exe`. The installer isn't code-signed yet, so SmartScreen may show a warning; choose **More info → Run anyway**.
 

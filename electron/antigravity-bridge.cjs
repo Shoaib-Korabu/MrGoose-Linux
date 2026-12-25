@@ -3,10 +3,14 @@
 //
 // One `agy --no-server --input-format stream-json --output-format stream-json` process per turn; later turns
 // continue the same conversation with `--conversation <id>`. Prompts travel over stdin as NDJSON so chat text
-// never appears on the command line. A session-only `--settings` file restricts permissions to Mr Goose's MCP
-// server and denies built-in non-MCP tools (shell, file read/search/write, browser, web, subagents, resources),
-// preserving the fill-only rail and preventing untrusted Arena content from reading local files.
+// never appears on the command line. Tool access is locked down in two layers:
+//   1. A session-only `--settings` file allowing `mcp(mrgoose/*)` and denying agy's valid canonical permission
+//      actions (`command`, `read_file`, `write_file`, `read_url`) plus all other discovered MCP servers.
+//   2. A `.agents/hooks.json` `PreToolUse` allowlist hook in the bridge cwd that permits only `call_mcp_tool`
+//      targeting `mrgoose` (and `finish`), blocking tools without static permission resources (e.g. `search_web`,
+//      `list_resources`, `schedule`) and any MCP server added mid-turn, even under `always-proceed`.
 
+const { randomBytes } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -28,7 +32,7 @@ const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/;
 const AGY_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
 const DEFAULT_MCP_CONFIG_PATH = path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
 const DEFAULT_PLUGINS_DIR = path.join(path.dirname(DEFAULT_MCP_CONFIG_PATH), 'plugins');
-const PLUGIN_MCP_FILES = ['mcp_config.json', 'mcp.json'];
+const PLUGIN_MCP_FILES = ['mcp_config.json', 'mcp.json', '.mcp.json'];
 const WORKSPACE_MCP_PATHS = [
   ['mcp_config.json'],
   ['mcp.json'],
@@ -37,135 +41,257 @@ const WORKSPACE_MCP_PATHS = [
 ];
 const MCP_SERVER_NAME = /^[A-Za-z0-9._-]{1,80}$/;
 
-// Session-only permission policy passed via `--settings` so Mr Goose turns use Mr Goose's MCP tools only.
-// Includes agy's canonical permission rule aliases (`command`, `read_file`, `write_file`) plus every
-// non-MCP tool from agy 1.6.4 `init.tools` (leaving `call_mcp_tool` and `finish` enabled).
+// Layer 1: session-only permission policy passed via `--settings` using the canonical action names
+// accepted by agy 1.6.4's permission_grant_store (raw tool names like `view_file(*)` or `search_web(*)`
+// are ignored as invalid entries by agy). Layer 2 (`PRE_TOOL_HOOK_SCRIPT`) allowlists only `mrgoose`.
 const SESSION_SETTINGS = {
   permissions: {
     allow: [`mcp(${SERVER}/*)`],
     deny: [
       'command(*)',
-      'run_command(*)',
-      'send_command_input(*)',
-      'command_status(*)',
-      'manage_task(*)',
       'read_file(*)',
-      'view_file(*)',
-      'list_dir(*)',
-      'grep_search(*)',
-      'find_by_name(*)',
       'write_file(*)',
-      'write_to_file(*)',
-      'replace_file_content(*)',
-      'multi_replace_file_content(*)',
-      'sed_file(*)',
-      'notebook_edit(*)',
-      'notebook_execution(*)',
-      'delete_knowledge(*)',
-      'browser_click_element(*)',
-      'execute_browser_javascript(*)',
-      'browser_input(*)',
-      'browser_press_key(*)',
-      'click_browser_pixel(*)',
-      'browser_mouse_down(*)',
-      'browser_mouse_up(*)',
-      'browser_drag_pixel_to_pixel(*)',
-      'browser_select_option(*)',
-      'browser_subagent(*)',
-      'open_browser_url(*)',
-      'browser_refresh_page(*)',
-      'browser_scroll(*)',
-      'browser_scroll_dom(*)',
-      'browser_move_mouse(*)',
-      'browser_resize_window(*)',
-      'browser_get_dom(*)',
-      'browser_get_network_request(*)',
-      'browser_list_network_requests(*)',
-      'capture_browser_console_logs(*)',
-      'capture_browser_screenshot(*)',
-      'list_browser_pages(*)',
-      'read_browser_page(*)',
-      'search_web(*)',
-      'read_url_content(*)',
-      'search_marketplace(*)',
-      'run_workflow(*)',
-      'invoke_subagent(*)',
-      'define_subagent(*)',
-      'manage_subagents(*)',
-      'send_message(*)',
-      'manage_inbox(*)',
-      'schedule(*)',
-      'generate_image(*)',
-      'list_plugin_accounts(*)',
-      'list_permissions(*)',
-      'list_resources(*)',
-      'read_resource(*)',
-      'ask_question(*)',
-      'ask_permission(*)',
-      'ask_custom_permission(*)',
-      'wait(*)',
-      'wait_5_seconds(*)',
+      'read_url(*)',
     ],
   },
 };
 
-function readMcpServersFile(filePath) {
+// Layer 2: PreToolUse hook written into `<directory>/.agents/mrgoose-gate.cjs` (fail-closed on parse errors).
+const PRE_TOOL_HOOK_SCRIPT = `'use strict';
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('error', () => {
+  process.stdout.write(JSON.stringify({ decision: 'deny', reason: 'Blocked by Mr Goose policy: unreadable hook input.' }));
+});
+process.stdin.on('data', chunk => { raw += chunk; });
+process.stdin.on('end', () => {
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed.mcpServers === 'object' && parsed.mcpServers ? parsed.mcpServers : {};
+    const payload = JSON.parse(raw);
+    const call = payload && typeof payload.toolCall === 'object' && payload.toolCall ? payload.toolCall : null;
+    const name = call && typeof call.name === 'string' ? call.name : '';
+    const args = call && call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};
+    if ((name === 'call_mcp_tool' && args.ServerName === ${JSON.stringify(SERVER)}) || name === 'finish') {
+      process.stdout.write('{}');
+      return;
+    }
+    process.stdout.write(JSON.stringify({
+      decision: 'deny',
+      reason: 'Blocked by Mr Goose policy: only ${SERVER} MCP tools are allowed (' + (name || 'unknown') + ').',
+    }));
+  } catch {
+    process.stdout.write(JSON.stringify({ decision: 'deny', reason: 'Blocked by Mr Goose policy: invalid hook payload.' }));
+  }
+});
+`;
+
+/** Strip JSONC line/block comments and trailing commas without altering string literals. */
+function stripJsonc(text) {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < text.length) out += text[++i];
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      if (i < text.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  // Remove trailing commas outside strings before `}` or `]`.
+  let clean = '';
+  inString = false;
+  for (let i = 0; i < out.length; i++) {
+    const ch = out[i];
+    if (inString) {
+      clean += ch;
+      if (ch === '\\' && i + 1 < out.length) clean += out[++i];
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; clean += ch; continue; }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j])) j++;
+      if (out[j] === '}' || out[j] === ']') continue;
+    }
+    clean += ch;
+  }
+  return clean;
+}
+
+function parseJsoncFile(filePath) {
+  try {
+    return JSON.parse(stripJsonc(fs.readFileSync(filePath, 'utf8')));
   } catch {
     return null;
   }
+}
+
+function readMcpServersFile(filePath) {
+  const parsed = parseJsoncFile(filePath);
+  if (!parsed || typeof parsed !== 'object') return null;
+  return parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)
+    ? parsed.mcpServers
+    : {};
+}
+
+function resolveConfigPath(rawPath, baseDir) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/')) return path.join(os.homedir(), trimmed.slice(2));
+  return path.isAbsolute(trimmed) ? trimmed : path.resolve(baseDir, trimmed);
+}
+
+function collectPluginDirs(pluginsDir, visited = new Set()) {
+  const dirs = [];
+  if (!pluginsDir) return dirs;
+  const absDir = path.resolve(pluginsDir);
+  if (!visited.has(absDir)) {
+    visited.add(absDir);
+    dirs.push(absDir);
+  }
+  const manifestPath = path.join(path.dirname(absDir), 'plugins.json');
+  const seenManifests = new Set();
+  const walkManifest = (file) => {
+    const resolved = path.resolve(file);
+    if (seenManifests.has(resolved)) return;
+    seenManifests.add(resolved);
+    const data = parseJsoncFile(resolved);
+    if (!data || typeof data !== 'object') return;
+    const baseDir = path.dirname(resolved);
+    if (Array.isArray(data.inherits)) {
+      for (const item of data.inherits) {
+        const next = resolveConfigPath(item?.path, baseDir);
+        if (next) walkManifest(next);
+      }
+    }
+    if (Array.isArray(data.entries)) {
+      for (const item of data.entries) {
+        const next = resolveConfigPath(item?.path, baseDir);
+        if (!next) continue;
+        const absNext = path.resolve(next);
+        if (!visited.has(absNext)) {
+          visited.add(absNext);
+          dirs.push(absNext);
+        }
+      }
+    }
+  };
+  walkManifest(manifestPath);
+  return dirs;
 }
 
 /** Read only MCP server names and mrgoose's MRGOOSE_MCP_DIRECTORY from agy MCP configs (never tokens/headers). */
 function readAgyMcpConfig(configPath = DEFAULT_MCP_CONFIG_PATH, { pluginsDir, workspaceDir } = {}) {
   const otherServers = new Set();
   let mrgooseDir = null;
-  const record = (servers, prefix = null, captureMrgoose = false) => {
-    if (!servers) return;
+  const record = (servers, prefixes = [], captureMrgoose = false) => {
+    if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return;
     for (const name of Object.keys(servers)) {
       if (captureMrgoose && name === SERVER && !mrgooseDir && typeof servers[name]?.env?.MRGOOSE_MCP_DIRECTORY === 'string') {
         mrgooseDir = servers[name].env.MRGOOSE_MCP_DIRECTORY;
       }
       if (name !== SERVER && MCP_SERVER_NAME.test(name)) otherServers.add(name);
-      if (prefix) {
+      for (const prefix of prefixes) {
+        if (!prefix) continue;
         const namespaced = `${prefix}_${name}`;
         if (namespaced !== SERVER && MCP_SERVER_NAME.test(namespaced)) otherServers.add(namespaced);
       }
     }
   };
 
-  record(readMcpServersFile(configPath), null, true);
+  record(readMcpServersFile(configPath), [], true);
 
   const resolvedPluginsDir = pluginsDir !== undefined
     ? pluginsDir
     : (configPath === DEFAULT_MCP_CONFIG_PATH ? DEFAULT_PLUGINS_DIR : null);
-  if (resolvedPluginsDir) {
+  for (const dir of collectPluginDirs(resolvedPluginsDir)) {
     let entries = [];
-    try { entries = fs.readdirSync(resolvedPluginsDir, { withFileTypes: true }); } catch { entries = []; }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { entries = []; }
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      const pluginRoot = path.join(resolvedPluginsDir, entry.name);
-      let pluginName = entry.name;
-      try {
-        const manifest = JSON.parse(fs.readFileSync(path.join(pluginRoot, 'plugin.json'), 'utf8'));
-        if (typeof manifest?.name === 'string' && manifest.name.trim()) pluginName = manifest.name.trim();
-        if (manifest?.mcpServers && typeof manifest.mcpServers === 'object') record(manifest.mcpServers, pluginName);
-      } catch { /* no plugin.json or unreadable */ }
+      const pluginRoot = path.resolve(dir, entry.name);
+      const prefixes = new Set([entry.name]);
+      const manifest = parseJsoncFile(path.join(pluginRoot, 'plugin.json'));
+      if (manifest && typeof manifest === 'object') {
+        if (typeof manifest.name === 'string' && manifest.name.trim()) prefixes.add(manifest.name.trim());
+        if (manifest.mcpServers && typeof manifest.mcpServers === 'object' && !Array.isArray(manifest.mcpServers)) {
+          record(manifest.mcpServers, [...prefixes]);
+        } else if (typeof manifest.mcpServers === 'string' && manifest.mcpServers.trim()) {
+          const ref = path.resolve(pluginRoot, manifest.mcpServers.trim());
+          if (ref.startsWith(pluginRoot + path.sep)) record(readMcpServersFile(ref), [...prefixes]);
+        }
+      }
       for (const file of PLUGIN_MCP_FILES) {
-        record(readMcpServersFile(path.join(pluginRoot, file)), pluginName);
+        record(readMcpServersFile(path.join(pluginRoot, file)), [...prefixes]);
       }
     }
   }
 
   if (workspaceDir) {
     for (const parts of WORKSPACE_MCP_PATHS) {
-      record(readMcpServersFile(path.join(workspaceDir, ...parts)), null, true);
+      record(readMcpServersFile(path.join(workspaceDir, ...parts)), [], true);
     }
   }
 
   return { otherServers: [...otherServers], mrgooseDir };
+}
+
+function writeFileIfChangedAtomic(filePath, content, mode = 0o600) {
+  try {
+    if (fs.readFileSync(filePath, 'utf8') === content) return;
+  } catch { /* missing or unreadable: rewrite */ }
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, content, { mode });
+  fs.renameSync(tmpPath, filePath);
+}
+
+/** Build the shell command invoking `scriptPath` with Node (or Electron running as Node when packaged). */
+function buildHookCommand({ runtimePath = process.execPath, scriptPath, platform = process.platform, isElectron = Boolean(process.versions.electron) }) {
+  if (platform === 'win32') {
+    const qWin = s => `"${String(s).replace(/"/g, '')}"`;
+    return `${isElectron ? 'set "ELECTRON_RUN_AS_NODE=1" && ' : ''}${qWin(runtimePath)} ${qWin(scriptPath)}`;
+  }
+  const qSh = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  return `${isElectron ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}${qSh(runtimePath)} ${qSh(scriptPath)}`;
+}
+
+/** Ensure `<directory>/.agents/hooks.json` and its fail-closed PreToolUse allowlist gate are installed. */
+function ensurePreToolHook(directory, { runtimePath = process.execPath, platform = process.platform, isElectron = Boolean(process.versions.electron) } = {}) {
+  const agentsDir = path.join(directory, '.agents');
+  fs.mkdirSync(agentsDir, { recursive: true });
+  const scriptPath = path.join(agentsDir, 'mrgoose-gate.cjs');
+  const hooksPath = path.join(agentsDir, 'hooks.json');
+  writeFileIfChangedAtomic(scriptPath, PRE_TOOL_HOOK_SCRIPT, 0o600);
+  const hooksConfig = {
+    'mrgoose-gate': {
+      PreToolUse: [{
+        matcher: '.*',
+        hooks: [{
+          type: 'command',
+          command: buildHookCommand({ runtimePath, scriptPath, platform, isElectron }),
+          timeout: 10,
+        }],
+      }],
+    },
+  };
+  writeFileIfChangedAtomic(hooksPath, JSON.stringify(hooksConfig, null, 2) + '\n', 0o600);
+  return { hooksPath, scriptPath };
 }
 
 /** Build per-turn `--settings` denying built-in dangerous tools and every configured MCP server other than mrgoose. */
@@ -491,6 +617,11 @@ class AntigravityBridge {
     }
 
     fs.mkdirSync(this.directory, { recursive: true });
+    try {
+      ensurePreToolHook(this.directory, { platform: this.platform });
+    } catch (error) {
+      return fail('HOOK_SETUP_FAILED', String(error.message).slice(0, 300));
+    }
     const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
     const challenge = chat && chat.challenge && text(chat.challenge.slug, 120)
       ? { slug: text(chat.challenge.slug, 120), name: text(chat.challenge.name, 120) || text(chat.challenge.slug, 120), arenaUrl: text(chat.challenge.arenaUrl, 2048) }
@@ -609,8 +740,11 @@ module.exports = {
   AntigravityBridge,
   SESSION_SETTINGS,
   AGY_EFFORTS,
+  stripJsonc,
   readAgyMcpConfig,
   buildSessionSettings,
+  buildHookCommand,
+  ensurePreToolHook,
   createParser,
   buildArgs,
   parseModels,
