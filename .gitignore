@@ -36,7 +36,8 @@ Thumbs.db
 /release/
 
 # Local checks (kept on disk, not published)
-tests/
+tests/*
+!tests/linux-and-agy.test.cjs
 client/src/**/*.spec.ts
 client/tsconfig.spec.json
 client/.vscode/

@@ -374,6 +374,73 @@ function parseMcpStatus(stdout) {
   return { configured: false, enabled: false };
 }
 
+function stripAnsi(text) {
+  return String(text || '').replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g, '');
+}
+
+function parseLoginStatus(stdout, exitOk) {
+  if (!exitOk) return { loggedIn: false };
+  const text = stripAnsi(stdout).replace(/\r/g, '').trim();
+  const match = /^Signed in as\s+([^\s(]+?)(?:\s*\(([^)]+)\))?\.?\s*$/im.exec(text);
+  if (!match) return { loggedIn: false };
+  const authMethod = match[2]?.trim();
+  return {
+    loggedIn: true,
+    account: match[1],
+    ...(authMethod ? { authMethod } : {}),
+  };
+}
+
+function parseUsage(stdout) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(stdout || ''));
+  } catch {
+    return { ok: false, groups: [] };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, groups: [] };
+  }
+  const data = parsed?.command?.data && typeof parsed.command.data === 'object' ? parsed.command.data : parsed;
+  if (parsed.status && parsed.status !== 'SUCCESS' && !Array.isArray(data?.groups)) {
+    return { ok: false, groups: [] };
+  }
+  if (!Array.isArray(data?.groups)) {
+    return { ok: false, groups: [] };
+  }
+  const groups = data.groups
+    .filter(g => g && typeof g === 'object')
+    .map(g => {
+      const buckets = (Array.isArray(g.buckets) ? g.buckets : [])
+        .filter(b => b && typeof b === 'object')
+        .map(b => {
+          const rawFrac = b.remaining_fraction ?? b.remainingFraction;
+          const remainingFraction = typeof rawFrac === 'number' && Number.isFinite(rawFrac)
+            ? Math.max(0, Math.min(1, rawFrac))
+            : 0;
+          const resetTime = b.reset_time ?? b.resetTime;
+          return {
+            id: String(b.id || ''),
+            name: String(b.name || ''),
+            ...(typeof b.description === 'string' ? { description: b.description } : {}),
+            window: String(b.window || ''),
+            remainingFraction,
+            ...(typeof resetTime === 'string' ? { resetTime } : {}),
+          };
+        });
+      return {
+        name: String(g.name || ''),
+        ...(typeof g.description === 'string' ? { description: g.description } : {}),
+        buckets,
+      };
+    });
+  return {
+    ok: true,
+    ...(typeof data.description === 'string' ? { description: data.description } : {}),
+    groups,
+  };
+}
+
 function normalizeToolCall(step) {
   const info = step.tool_info && typeof step.tool_info === 'object' ? step.tool_info : null;
   const rawName = String(step.tool_name || info?.name || step.name || step.tool || '').trim();
@@ -487,6 +554,7 @@ class AntigravityBridge {
     Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform, env, mcpConfigPath, pluginsDir });
     this.find = find ?? (() => (env.MRGOOSE_AGY_PATH ? findAntigravity({ env, platform }) : this.chosenPath() || findAntigravity({ env, platform })));
     this.running = new Map();
+    this.loginFlow = null;
   }
 
   chosenPath() {
@@ -537,18 +605,38 @@ class AntigravityBridge {
     if (version.error && !version.stdout.trim()) {
       return { installed: false, loggedIn: false, mcpConfigured: false, path: file, message: 'Antigravity CLI was found but did not start.' };
     }
-    const [modelCheck, mcpCheck] = await Promise.all([
-      this.exec(file, ['--no-server', '--output-format', 'json', '--print=/model'], 15000),
+    const [loginCheck, mcpCheck] = await Promise.all([
+      this.exec(file, ['login', '--status'], 10000),
       this.exec(file, ['mcp', 'list'], 10000),
     ]);
+    const statusCombined = `${loginCheck.stderr}\n${loginCheck.stdout}`;
+    const statusUnsupported = Boolean(loginCheck.error)
+      && /unknown (?:flag|option|command)|unrecognized|invalid (?:flag|option|argument)|flag provided but not defined|unexpected argument|no such (?:flag|option)|does not support/i.test(statusCombined);
     let activeModel;
     let loggedIn = false;
-    try {
-      const parsed = JSON.parse(modelCheck.stdout);
-      loggedIn = parsed?.status === 'SUCCESS';
-      if (typeof parsed?.command?.data?.id === 'string') activeModel = parsed.command.data.id;
-    } catch {
-      loggedIn = !modelCheck.error && Boolean(modelCheck.stdout.trim());
+    let account;
+    let authMethod;
+    if (!statusUnsupported) {
+      const parsedLogin = parseLoginStatus(loginCheck.stdout, !loginCheck.error);
+      loggedIn = parsedLogin.loggedIn;
+      account = parsedLogin.account;
+      authMethod = parsedLogin.authMethod;
+      if (loggedIn) {
+        const modelCheck = await this.exec(file, ['--no-server', '--output-format', 'json', '--print=/model'], 15000);
+        try {
+          const parsedModel = JSON.parse(modelCheck.stdout);
+          if (typeof parsedModel?.command?.data?.id === 'string') activeModel = parsedModel.command.data.id;
+        } catch { /* ignore model probe failures */ }
+      }
+    } else {
+      const modelCheck = await this.exec(file, ['--no-server', '--output-format', 'json', '--print=/model'], 15000);
+      try {
+        const parsed = JSON.parse(modelCheck.stdout);
+        loggedIn = parsed?.status === 'SUCCESS';
+        if (typeof parsed?.command?.data?.id === 'string') activeModel = parsed.command.data.id;
+      } catch {
+        loggedIn = !modelCheck.error && Boolean(modelCheck.stdout.trim());
+      }
     }
     const mcp = parseMcpStatus(mcpCheck.stdout);
     const server = this.mcpServer?.();
@@ -563,6 +651,8 @@ class AntigravityBridge {
       path: file,
       version: version.stdout.trim().split(/\s+/)[0] || undefined,
       loggedIn,
+      ...(account ? { account } : {}),
+      ...(authMethod ? { authMethod } : {}),
       model: activeModel,
       mcpConfigured: mcp.configured && mcp.enabled && !mcpMismatch,
       mcpDisabled: mcp.configured && !mcp.enabled,
@@ -578,6 +668,33 @@ class AntigravityBridge {
       return { ok: false, code: 'MODELS_FAILED', models: [], message: 'Could not fetch Antigravity models.' };
     }
     return { ok: true, models: parseModels(result.stdout) };
+  }
+
+  async usage() {
+    const file = this.find();
+    if (!file) return { ok: false, code: 'NOT_INSTALLED', groups: [], message: 'Antigravity CLI is not installed.' };
+    const result = await this.exec(file, ['usage', '--json'], 15000);
+    const parsed = parseUsage(result.stdout);
+    if (!parsed.ok) {
+      const detail = (result.stderr || result.error?.message || '').trim().slice(0, 300);
+      return { ok: false, code: 'USAGE_FAILED', groups: [], message: detail || 'Could not fetch Antigravity usage.' };
+    }
+    return {
+      ok: true,
+      ...(parsed.description !== undefined ? { description: parsed.description } : {}),
+      groups: parsed.groups,
+    };
+  }
+
+  async signout() {
+    const file = this.find();
+    if (!file) return { ok: false, code: 'NOT_INSTALLED', message: 'Antigravity CLI is not installed.' };
+    const result = await this.exec(file, ['logout'], 15000);
+    if (result.error) {
+      const detail = (result.stderr || result.stdout || result.error.message || '').trim().slice(0, 300);
+      return { ok: false, code: 'SIGNOUT_FAILED', message: detail || 'Could not sign out of Antigravity CLI.' };
+    }
+    return { ok: true };
   }
 
   async setupMcp() {
@@ -699,10 +816,221 @@ class AntigravityBridge {
     return true;
   }
 
-  stopAll() { for (const id of [...this.running.keys()]) this.cancel(id); }
+  stopAll() {
+    for (const id of [...this.running.keys()]) this.cancel(id);
+    this.cancelNoBrowserLogin();
+  }
+
+  startNoBrowserLogin() {
+    const file = this.find();
+    if (!file) return Promise.resolve({ ok: false, code: 'NOT_INSTALLED', message: 'Install Antigravity CLI (agy) first.' });
+    this.cancelNoBrowserLogin();
+    fs.mkdirSync(this.directory, { recursive: true });
+    let child;
+    try {
+      child = this.spawnImpl(file, ['login', '--no-browser'], {
+        cwd: this.directory,
+        env: this.childEnv(),
+        detached: this.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (error) {
+      return Promise.resolve({ ok: false, code: 'SPAWN_FAILED', message: String(error.message).slice(0, 300) });
+    }
+
+    const flow = {
+      child,
+      timer: null,
+      urlFlushTimer: null,
+      stderrTail: '',
+      ready: false,
+      exited: false,
+      submitting: false,
+      onCancel: null,
+      onClose: null,
+      onError: null,
+    };
+    this.loginFlow = flow;
+    child.stdin?.on?.('error', () => {});
+
+    return new Promise(resolve => {
+      let settled = false;
+      let rawOutput = '';
+      const clearUrlFlush = () => {
+        if (flow.urlFlushTimer) { clearTimeout(flow.urlFlushTimer); flow.urlFlushTimer = null; }
+      };
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearUrlFlush();
+        if (flow.timer) { clearTimeout(flow.timer); flow.timer = null; }
+        flow.onCancel = null;
+        if (result.ok) flow.ready = true;
+        resolve(result);
+      };
+
+      flow.onCancel = () => finish({ ok: false, code: 'LOGIN_CANCELLED', message: 'Google sign-in was cancelled.' });
+
+      const checkUrl = (chunk) => {
+        rawOutput = (rawOutput + String(chunk || '')).slice(-16384);
+        if (settled) return;
+        const clean = stripAnsi(rawOutput);
+        const delimited = /https:\/\/[^\s"'<>]+(?=[\s"'<>])/i.exec(clean);
+        if (delimited) {
+          clearUrlFlush();
+          finish({ ok: true, url: delimited[0] });
+          return;
+        }
+        if (/https:\/\/[^\s"'<>]+/i.test(clean)) {
+          clearUrlFlush();
+          flow.urlFlushTimer = setTimeout(() => {
+            flow.urlFlushTimer = null;
+            if (settled) return;
+            const latest = /https:\/\/[^\s"'<>]+/i.exec(stripAnsi(rawOutput));
+            if (latest) finish({ ok: true, url: latest[0] });
+          }, 40);
+          flow.urlFlushTimer.unref?.();
+        }
+      };
+
+      child.stdout?.setEncoding?.('utf8');
+      child.stdout?.on?.('data', checkUrl);
+      child.stderr?.setEncoding?.('utf8');
+      child.stderr?.on?.('data', chunk => {
+        flow.stderrTail = (flow.stderrTail + String(chunk || '')).slice(-2000);
+        checkUrl(chunk);
+      });
+
+      child.on('error', error => {
+        flow.exited = true;
+        clearUrlFlush();
+        if (!settled) {
+          if (this.loginFlow === flow) this.loginFlow = null;
+          finish({ ok: false, code: 'LOGIN_FAILED', message: String(error?.message || 'Antigravity CLI failed to start.').slice(0, 300) });
+          return;
+        }
+        if (flow.onError) flow.onError(error);
+        else if (this.loginFlow === flow) this.loginFlow = null;
+      });
+
+      child.on('close', code => {
+        flow.exited = true;
+        clearUrlFlush();
+        if (!settled) {
+          if (this.loginFlow === flow) this.loginFlow = null;
+          const detail = stripAnsi(flow.stderrTail).trim().split(/\r?\n/).slice(-3).join(' ').trim();
+          finish({
+            ok: false,
+            code: 'LOGIN_FAILED',
+            message: (detail || `Antigravity CLI exited with code ${code} before providing a sign-in URL.`).slice(0, 300),
+          });
+          return;
+        }
+        if (flow.onClose) flow.onClose(code);
+        else if (this.loginFlow === flow) this.loginFlow = null;
+      });
+
+      flow.timer = setTimeout(() => {
+        clearUrlFlush();
+        if (settled) return;
+        if (this.loginFlow === flow) this.loginFlow = null;
+        killTree(flow.child, this.platform, this.spawnImpl);
+        finish({ ok: false, code: 'LOGIN_TIMEOUT', message: 'Timed out waiting for the Google sign-in URL.' });
+      }, 15000);
+      flow.timer.unref?.();
+    });
+  }
+
+  submitLoginCode(code) {
+    const flow = this.loginFlow;
+    if (!flow || flow.exited) {
+      if (flow?.exited && this.loginFlow === flow) this.loginFlow = null;
+      return Promise.resolve({ ok: false, code: 'NO_LOGIN_FLOW', message: 'No sign-in flow is active. Start Google sign-in first.' });
+    }
+    if (!flow.ready) {
+      return Promise.resolve({ ok: false, code: 'BUSY', message: 'Google sign-in is still initializing. Wait for the sign-in URL first.' });
+    }
+    if (flow.submitting) {
+      return Promise.resolve({ ok: false, code: 'BUSY', message: 'Authorization code submission is already in progress.' });
+    }
+    if (typeof code !== 'string' || !code.trim() || code.length > 4096 || /[\r\n]/.test(code)) {
+      return Promise.resolve({ ok: false, code: 'BAD_REQUEST', message: 'Enter a valid authorization code.' });
+    }
+
+    const trimmed = code.trim();
+    const sanitize = (msg) => String(msg || '').split(trimmed).join('[redacted]').slice(0, 300);
+    flow.submitting = true;
+
+    return new Promise(resolve => {
+      let settled = false;
+      const cleanup = () => {
+        if (flow.timer) { clearTimeout(flow.timer); flow.timer = null; }
+        flow.onCancel = null;
+        flow.onClose = null;
+        flow.onError = null;
+        if (this.loginFlow === flow) this.loginFlow = null;
+      };
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+
+      flow.onCancel = () => finish({ ok: false, code: 'LOGIN_CANCELLED', message: 'Google sign-in was cancelled.' });
+      flow.onError = (error) => finish({
+        ok: false,
+        code: 'LOGIN_FAILED',
+        message: sanitize(error?.message || 'Antigravity CLI sign-in failed.'),
+      });
+      flow.onClose = (exitCode) => {
+        if (exitCode === 0) {
+          finish({ ok: true });
+          return;
+        }
+        const detail = stripAnsi(flow.stderrTail).trim().split(/\r?\n/).slice(-3).join(' ').trim();
+        finish({
+          ok: false,
+          code: 'LOGIN_FAILED',
+          message: sanitize(detail || `Antigravity CLI sign-in failed with exit code ${exitCode}.`),
+        });
+      };
+
+      flow.timer = setTimeout(() => {
+        if (settled) return;
+        killTree(flow.child, this.platform, this.spawnImpl);
+        finish({ ok: false, code: 'LOGIN_TIMEOUT', message: 'Timed out waiting for Antigravity CLI to complete sign-in.' });
+      }, 20000);
+      flow.timer.unref?.();
+
+      try {
+        flow.child.stdin.end(trimmed + '\n');
+      } catch (error) {
+        killTree(flow.child, this.platform, this.spawnImpl);
+        finish({ ok: false, code: 'LOGIN_FAILED', message: sanitize(error?.message || 'Could not send authorization code to Antigravity CLI.') });
+      }
+    });
+  }
+
+  cancelNoBrowserLogin() {
+    const flow = this.loginFlow;
+    if (!flow) return false;
+    this.loginFlow = null;
+    if (flow.urlFlushTimer) { clearTimeout(flow.urlFlushTimer); flow.urlFlushTimer = null; }
+    if (flow.timer) { clearTimeout(flow.timer); flow.timer = null; }
+    const onCancel = flow.onCancel;
+    flow.onCancel = null;
+    flow.onClose = null;
+    flow.onError = null;
+    killTree(flow.child, this.platform, this.spawnImpl);
+    if (onCancel) onCancel();
+    return true;
+  }
 
   openSetup(kind) {
     if (kind === 'mcp') return this.setupMcp();
+    if (kind === 'signout') return this.signout();
     if (kind !== 'signin') return { ok: false, code: 'BAD_REQUEST', message: 'Unknown setup step.' };
     const agy = this.find();
     if (!agy) return { ok: false, code: 'NOT_INSTALLED', message: 'Install Antigravity CLI (agy) first.' };
@@ -749,6 +1077,8 @@ module.exports = {
   buildArgs,
   parseModels,
   parseMcpStatus,
+  parseLoginStatus,
+  parseUsage,
   findAntigravity,
   candidates,
 };

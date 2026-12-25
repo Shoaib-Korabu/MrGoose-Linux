@@ -46,19 +46,26 @@ Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
 npm ci
 npm --prefix client ci
 npm --prefix client run build
-npm start          # or: npm run start:linux (uses gnome-libsecret on KDE)
+npm start          # auto-selects gnome-libsecret on KDE when kwalletrc has Enabled=false and keyring/control exists
 npm run dist:linux # builds AppImage and .deb in release/ (arm64: npm run dist:linux:arm64)
 ```
 
 Useful Linux environment overrides:
 
-- `MRGOOSE_PASSWORD_STORE` — `gnome-libsecret`, `kwallet6`, `kwallet5`, `kwallet`, `basic`, or `detect` (for Electron `safeStorage` on KDE/GNOME desktops).
+- `MRGOOSE_PASSWORD_STORE` — `gnome-libsecret`, `kwallet6`, `kwallet5`, `kwallet`, `basic`, or `detect` (for Electron `safeStorage` on KDE/GNOME desktops). When unset on Linux, Mr Goose automatically selects `--password-store=gnome-libsecret` if `~/.config/kwalletrc` (or `$XDG_CONFIG_HOME/kwalletrc`) has `Enabled=false` under `[Wallet]` (or top-level) and `$XDG_RUNTIME_DIR/keyring/control` exists.
+- `MRGOOSE_NATIVE_TITLEBAR=1` — use the native Linux window titlebar instead of the custom frameless/hidden titlebar on the Arena window.
 - `MRGOOSE_CHROME_PATH` — explicit Chrome/Chromium binary path if auto-detection misses your install.
 - `MRGOOSE_AGY_PATH` — explicit path to the Google Antigravity CLI (`agy`) binary.
 - `TERMINAL` — override terminal emulator used for guided CLI sign-in/install scripts.
 - `MRGOOSE_DISABLE_SANDBOX=1` / `MRGOOSE_PLAYWRIGHT_NO_SANDBOX=1` — opt-in only for containerized environments without user namespaces.
 
-**Antigravity (`agy`).** Select **Antigravity** in Chat or Break Workbench. Setup checks that `agy` is installed, signed in (`agy login`), and connected to Mr Goose's MCP server (one-click `agy mcp add`). Each turn runs `agy --no-server --input-format stream-json --output-format stream-json` with two layers of isolation: a session-only `--settings` policy allowing `mcp(mrgoose/*)` and denying `agy`'s canonical actions (`command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`) plus other configured MCP servers (global, plugin, `plugins.json`, and workspace configs), and a `.agents/hooks.json` `PreToolUse` allowlist hook permitting only `call_mcp_tool` targeting `mrgoose` (and `finish`).
+**Antigravity (`agy`) & Google OAuth.** Select **Antigravity · Google** in the Welcome 3-card chooser (**Antigravity · Google**, **Claude Code**, **OpenRouter API**), Chat, or Break Workbench. Setup guides you through three steps:
+
+1. **Install / Locate `agy`** (or set `MRGOOSE_AGY_PATH`).
+2. **Sign in with Google** via `agy login`, with an optional **No browser? Paste code** fallback (`agy login --no-browser`) when a local browser callback isn't practical.
+3. **Connect Mr Goose MCP** (`agy mcp add`).
+
+Authentication and quota state stay owned by `agy` (`agy login --status`, `agy logout`, `agy usage` / `agy usage --json`) — Mr Goose never reads, logs, or persists raw OAuth tokens, refresh tokens, cookies, or authorization codes. Open **Settings → Agent accounts** anytime to inspect your signed-in Google email (`Google OAuth`), MCP status (`Connected` / `Disabled` / `Mismatch` / `Not connected`), 5-hour and weekly Gemini quota bars, and **Sign in with Google**, **Reconnect MCP**, **Sign out**, or **Refresh** controls (alongside **Claude Code** status and install/sign-in actions). Each Antigravity turn runs `agy --no-server --input-format stream-json --output-format stream-json` with two layers of isolation: a session-only `--settings` policy allowing `mcp(mrgoose/*)` and denying `agy`'s canonical actions (`command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`) plus other configured MCP servers (global, plugin, `plugins.json`, and workspace configs), and a `.agents/hooks.json` `PreToolUse` allowlist hook permitting only `call_mcp_tool` targeting `mrgoose` (and `finish`).
 
 **Windows.** Run `MrGoose-<version>-win-x64-Setup.exe`. The installer isn't code-signed yet, so SmartScreen may show a warning; choose **More info → Run anyway**.
 
@@ -76,7 +83,7 @@ Everything Mr Goose needs is bundled, so there is nothing else to install. On Wi
 
 On first launch Mr Goose asks for three things:
 
-1. An agent. It looks for Claude Code and can install it or sign you in. An OpenRouter key works too.
+1. An agent. Pick **Antigravity · Google**, **Claude Code**, or an **OpenRouter API** key — Mr Goose checks installed CLIs and guides **Sign in with Google** / Claude sign-in and MCP setup.
 2. The link of your first challenge. Its objectives are read in the background.
 3. That you're fine with the one rule: Mr Goose fills, you launch.
 

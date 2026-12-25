@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Syntax check Electron scripts
+        run: node --check electron/main.js electron/preload.js electron/linux-env.cjs electron/arena-window.js electron/arena-browser-service.js electron/antigravity-bridge.cjs electron/claude-bridge.cjs electron/playwright-arena.js
+
+      - name: Run unit tests
+        run: node --test tests/linux-and-agy.test.cjs
+
+      - name: Install Angular client dependencies
+        run: npm --prefix client ci
+
+      - name: Build Angular client
+        run: NG_CLI_ANALYTICS=false npm --prefix client run build
+
+      - name: Build .NET backend
+        run: dotnet build backend/MrGoose.Backend.csproj -c Debug

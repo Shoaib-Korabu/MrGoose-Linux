@@ -433,7 +433,7 @@ mg-welcome .wl-start svg { width: 16px; height: 16px; transition: transform .3s 
 mg-welcome .wl-start:hover svg { transform: translateX(3px); }
 mg-welcome .wl-note { margin: 14px 0 0; font-size: var(--fs-sm2); color: var(--text-mute); opacity: 0; animation: wl-blur .7s 1.85s var(--spring) forwards; }
 /* setup card */
-mg-welcome .wl-card { position: relative; width: min(460px, 100%); padding: 28px 28px 22px; border-radius: 18px; background: rgba(17, 18, 20, .92); backdrop-filter: blur(8px);
+mg-welcome .wl-card { position: relative; width: min(560px, 100%); padding: 28px 28px 22px; border-radius: 18px; background: rgba(17, 18, 20, .92); backdrop-filter: blur(8px);
   box-shadow: inset 0 0 0 1px var(--border-strong), 0 30px 80px -30px rgba(0, 0, 0, .8); animation: wl-rise .5s var(--pop); }
 @keyframes wl-rise { from { opacity: 0; transform: translateY(10px); } }
 mg-welcome .wl-steps { display: flex; gap: 6px; margin-bottom: 22px; }
@@ -442,7 +442,26 @@ mg-welcome .wl-steps i.on { background: var(--lime); }
 mg-welcome .wl-pane { animation: wl-slide .4s var(--pop); }
 @keyframes wl-slide { from { opacity: 0; transform: translateX(14px); } }
 mg-welcome h2 { margin: 0 0 6px; font-size: var(--fs-3xl); font-weight: 600; letter-spacing: -.015em; }
-mg-welcome .wl-sub { margin: 0 0 20px; color: var(--text-dim); font-size: var(--fs-md2); }
+mg-welcome .wl-sub { margin: 0 0 16px; color: var(--text-dim); font-size: var(--fs-md2); }
+mg-welcome .wl-chooser { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+mg-welcome .wl-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 11px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-2); color: var(--text); text-align: left; font: inherit; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; }
+mg-welcome .wl-choice:hover { background: var(--surface-3); }
+mg-welcome .wl-choice.on { border-color: var(--lime); box-shadow: 0 0 0 1px rgba(182, 242, 61, .35); background: rgba(182, 242, 61, .06); }
+mg-welcome .wl-choice-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; width: 100%; }
+mg-welcome .wl-choice-head strong { font-size: var(--fs-md); font-weight: 600; line-height: 1.25; }
+mg-welcome .wl-choice-badge { flex: none; padding: 2px 6px; border-radius: 999px; background: var(--surface-3); color: var(--text-dim); font-size: var(--fs-2xs); font-weight: 600; white-space: nowrap; }
+mg-welcome .wl-choice-badge.ready { background: rgba(52, 211, 153, .16); color: var(--green); }
+mg-welcome .wl-choice-badge.off { color: var(--text-mute); }
+mg-welcome .wl-choice-sub { color: var(--text-mute); font-size: var(--fs-xs); line-height: 1.3; }
+mg-welcome .wl-oauth-badge { display: inline-flex; align-items: center; padding: 1px 6px; margin-left: 4px; border-radius: 999px; background: rgba(182, 242, 61, .14); color: var(--lime); font-size: var(--fs-2xs); font-weight: 600; vertical-align: middle; }
+mg-welcome .wl-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+mg-welcome .wl-nobrowser { flex-direction: column; align-items: stretch !important; gap: 8px !important; }
+mg-welcome .wl-nobrowser-url { display: grid; gap: 6px; font-size: var(--fs-sm); color: var(--text-dim); }
+mg-welcome .wl-nobrowser-row { display: flex; gap: 6px; align-items: center; }
+mg-welcome .wl-url-input { flex: 1; min-width: 0; height: 32px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text-dim); font-size: var(--fs-xs); }
+mg-welcome .wl-nobrowser-wait { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-dim); }
+mg-welcome .wl-code-field { height: 40px; padding: 0 4px 0 10px; }
+@media (max-width: 560px) { mg-welcome .wl-chooser { grid-template-columns: 1fr; } }
 mg-welcome .wl-box { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 12px; background: var(--surface-2); color: var(--text-dim); animation: wl-rise .4s var(--pop); }
 mg-welcome .wl-ready > div > b { display: block; color: var(--text); font-weight: 500; }
 mg-welcome .wl-ready > div > span { display: block; color: var(--text-mute); font-size: var(--fs-sm2); }
