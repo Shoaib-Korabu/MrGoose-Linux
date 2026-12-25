@@ -8,10 +8,11 @@ for (const name of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_APP_SPECI
   if (process.env[name] === '') delete process.env[name];
 }
 const platform = process.argv[2];
-const arch = process.argv[3] || (platform === 'mac' ? process.arch : 'x64');
-if (!['win', 'mac'].includes(platform) || !['x64', 'arm64'].includes(arch) || platform === 'win' && arch !== 'x64') throw new Error('Supported builds: win x64, mac arm64, mac x64');
+const arch = process.argv[3] || (platform === 'win' ? 'x64' : process.arch);
+if (!['win', 'mac', 'linux'].includes(platform) || !['x64', 'arm64'].includes(arch) || platform === 'win' && arch !== 'x64') throw new Error('Supported builds: win x64, mac arm64, mac x64, linux x64, linux arm64');
 if (platform === 'mac' && process.platform !== 'darwin') throw new Error('Build and sign the Mac app on a macOS runner.');
-const rid = `${platform === 'mac' ? 'osx' : 'win'}-${arch}`;
+if (platform === 'linux' && process.platform !== 'linux') throw new Error('Build the Linux app on a Linux runner.');
+const rid = `${platform === 'mac' ? 'osx' : platform}-${arch}`;
 const staging = path.join(root, 'build', 'backend', rid);
 if (!staging.startsWith(path.join(root, 'build', 'backend') + path.sep)) throw new Error('Invalid staging directory');
 function run(executable, args, env = {}) {
@@ -30,5 +31,9 @@ fs.rmSync(staging, { recursive: true, force: true });
 run(process.env.MRGOOSE_DOTNET || 'dotnet', ['publish', 'backend/MrGoose.Backend.csproj', '-c', 'Release', '-r', rid,
   '--self-contained', 'true', '--artifacts-path', path.join(root, 'work', 'packaging-dotnet', rid), '-o', staging,
   '-p:DebugType=None', '-p:DebugSymbols=false', `-p:Version=${require('../package.json').version}`]);
-run(process.execPath, [require.resolve('electron-builder/cli.js'), '--config', 'electron-builder.config.cjs', platform === 'mac' ? '--mac' : '--win', `--${arch}`, '--publish', 'never',
+if (platform !== 'win') {
+  const backendBin = path.join(staging, 'MrGoose.Backend');
+  if (fs.existsSync(backendBin)) fs.chmodSync(backendBin, 0o755);
+}
+run(process.execPath, [require.resolve('electron-builder/cli.js'), '--config', 'electron-builder.config.cjs', `--${platform}`, `--${arch}`, '--publish', 'never',
   ...(process.argv.includes('--dir') ? ['--dir'] : [])], { MRGOOSE_BUILD_RID: rid });

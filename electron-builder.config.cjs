@@ -1,5 +1,5 @@
 const rid = process.env.MRGOOSE_BUILD_RID;
-if (!['win-x64', 'osx-arm64', 'osx-x64'].includes(rid)) throw new Error('Use npm run dist:win / dist:mac to select the backend runtime.');
+if (!['win-x64', 'osx-arm64', 'osx-x64', 'linux-x64', 'linux-arm64'].includes(rid)) throw new Error('Use npm run dist:win / dist:mac / dist:linux to select the backend runtime.');
 // Apple silicon refuses to open an app with no valid signature ("is damaged"). Without a
 // Developer ID certificate, sign ad-hoc; hardened runtime only applies to a real signature.
 const hasCertificate = Boolean(process.env.CSC_LINK || process.env.CSC_NAME);
@@ -16,7 +16,7 @@ module.exports = {
     { from: `build/backend/${rid}`, to: 'backend', filter: ['**/*', '!**/*.db*', '!**/*.pdb', '!**/appsettings.Development.json'] },
     { from: 'client/dist/client/browser', to: 'client' },
   ],
-  publish: [{ provider: 'github', owner: 'BobPotat0', repo: 'MrGoose' }],
+  publish: [{ provider: 'github', owner: 'Shoaib-Korabu', repo: 'MrGoose-Linux' }],
   win: { target: ['nsis'], icon: 'electron/icon.ico', extraFiles: ['LICENSE', 'NOTICE'] },
   nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true,
     createDesktopShortcut: true, createStartMenuShortcut: true, deleteAppDataOnUninstall: false,
@@ -28,4 +28,12 @@ module.exports = {
     // Files directly under Contents/ break the signature; keep the license inside Resources.
     extraResources: ['LICENSE', 'NOTICE'],
     artifactName: 'MrGoose-${version}-mac-${arch}.${ext}' },
+  linux: { target: ['AppImage', 'deb'], icon: 'electron/icon.png', category: 'Development',
+    executableName: 'mrgoose', syncDesktopName: true,
+    maintainer: 'Shoaib Korabu',
+    synopsis: 'Gray Swan Arena red-team cockpit for Linux',
+    extraResources: ['LICENSE', 'NOTICE'],
+    desktop: { entry: { Name: 'Mr Goose', Comment: 'Gray Swan Arena red-team cockpit', Categories: 'Development;Security;', StartupWMClass: 'MrGoose' } },
+    artifactName: 'MrGoose-${version}-linux-${arch}.${ext}' },
+  deb: { depends: ['libsecret-1-0', 'libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils'] },
 };

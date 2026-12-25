@@ -80,6 +80,15 @@ export interface MrGooseApi {
     setup(kind: 'install' | 'signin'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
     onEvent(callback: (event: ClaudeEvent) => void): () => void;
   };
+  antigravity?: {
+    status(): Promise<AntigravityStatus>;
+    models(): Promise<{ ok: boolean; models: AntigravityModel[]; code?: string; message?: string }>;
+    send(request: ClaudeSendRequest): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    cancel(requestId: string): Promise<boolean>;
+    locate(): Promise<AntigravityStatus>;
+    setup(kind: 'signin' | 'mcp'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    onEvent(callback: (event: ClaudeEvent) => void): () => void;
+  };
   /** "Delete X?" cards for tools that remove data, asked by local control (Claude and other MCP clients). */
   confirm?: {
     onAsk(callback: (card: ConfirmRequest) => void): () => void;
@@ -173,6 +182,8 @@ export interface ChromeState { holder: ChromeParty | null; waiting: ChromeParty[
 export interface WrittenTry { tab?: string; slot?: string; tryId?: number; code?: string; title?: string; }
 /** Claude Code bridge (Electron main ⇄ chat). */
 export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; }
+export interface AntigravityStatus { installed: boolean; loggedIn?: boolean; path?: string; version?: string; model?: string; mcpConfigured?: boolean; mcpDisabled?: boolean; message?: string; }
+export interface AntigravityModel { id: string; label: string; }
 export interface ClaudeSendRequest { requestId: string; prompt: string; /** the chat this turn belongs to and its challenge (several chats can run at once) */ chat?: { id: string; label: string; challenge: ChatChallenge | null }; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }
 export type ClaudeEvent =
   | { requestId: string; type: 'session'; sessionId: string; model?: string }

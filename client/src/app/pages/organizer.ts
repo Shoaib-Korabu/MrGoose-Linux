@@ -20,7 +20,7 @@ import { SegComponent, SegOption } from '../ui/seg.component';
 import { ChipComponent } from '../ui/chip.component';
 import { SkillsComponent } from '../ui/skills.component';
 import { ConfirmService } from '../ui/dialog.component';
-import { ClaudeStatus, KnowledgeNote, OrganizerDoc, OrganizerFileInfo, QuickActionDto } from '../models';
+import { AntigravityModel, AntigravityStatus, ClaudeStatus, KnowledgeNote, OrganizerDoc, OrganizerFileInfo, QuickActionDto } from '../models';
 
 // Built-in skills (the "/" menu). Shown until the operator customises them (add / right-click edit),
 // after which the whole list is persisted server-side; "reset to default" restores these.
@@ -314,6 +314,31 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               <p class="setup-foot">Each step opens a terminal window so you can see what runs; this card updates by itself. <button class="link" type="button" (click)="setOrgMode('direct')">Use an OpenRouter API key instead</button></p>
             </section>
           }
+          @if (needsAntigravitySetup()) {
+            <section class="setup" aria-label="Set up Antigravity">
+              <div class="setup-head"><strong>Set up Antigravity</strong><span>Uses your Google Antigravity CLI (agy) login. No API key needed.</span></div>
+              <ol class="steps">
+                <li [class.done]="agyStatus()?.installed">
+                  <span class="tick" aria-hidden="true">{{ agyStatus()?.installed ? '✓' : '1' }}</span>
+                  <span class="what">@if (agyStatus()?.installed) { Antigravity CLI {{ agyStatus()?.version }} is installed } @else { Install Antigravity CLI (agy) }</span>
+                  @if (!agyStatus()?.installed) {
+                    <button class="link" type="button" (click)="locateAgy()">Locate agy</button>
+                  }
+                </li>
+                <li [class.done]="agyStatus()?.loggedIn">
+                  <span class="tick" aria-hidden="true">{{ agyStatus()?.loggedIn ? '✓' : '2' }}</span>
+                  <span class="what">Sign in with your Google account</span>
+                  @if (!agyStatus()?.loggedIn) { <button class="btn" [class.primary]="agyStatus()?.installed" type="button" (click)="setupAgy('signin')" [disabled]="!agyStatus()?.installed">Sign in</button> }
+                </li>
+                <li [class.done]="agyStatus()?.mcpConfigured">
+                  <span class="tick" aria-hidden="true">{{ agyStatus()?.mcpConfigured ? '✓' : '3' }}</span>
+                  <span class="what">@if (agyStatus()?.mcpDisabled) { Enable Mr Goose MCP in agy } @else { Connect Mr Goose MCP server }</span>
+                  @if (!agyStatus()?.mcpConfigured) { <button class="btn" [class.primary]="agyStatus()?.installed && agyStatus()?.loggedIn" type="button" (click)="setupAgy('mcp')" [disabled]="!agyStatus()?.installed || agyBusy()">Connect MCP</button> }
+                </li>
+              </ol>
+              <p class="setup-foot">Sign-in opens a terminal so you can see what runs; MCP connects directly through <span class="mono">agy mcp add</span>. <button class="link" type="button" (click)="setOrgMode('claude')">Use Claude Code instead</button></p>
+            </section>
+          }
           @if (needsKeySetup()) {
             <section class="setup" aria-label="Set up the in-app agent">
               <div class="setup-head"><strong>Add an OpenRouter key</strong><span>The in-app agent pays per use through OpenRouter.</span></div>
@@ -369,13 +394,20 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                   [options]="effortOptions" [value]="claudeEffort()" (valueChange)="setClaudeEffort($event)" title="Reasoning effort">
                   <svg mgIcon class="pick-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/></svg>
                 </mg-select>
+              } @else if (orgMode() === 'antigravity') {
+                <mg-select class="agent-model" ariaLabel="Antigravity model (agent)" placement="up" align="right" [attr.title]="agyLabel()"
+                  [options]="agyModelOptions()" [value]="agyModel()" (valueChange)="setAgyModel($event)" />
+                <mg-select class="agent-model effort" ariaLabel="Reasoning effort" placement="up" align="right"
+                  [options]="agyEffortOptions" [value]="agyEffort()" (valueChange)="setAgyEffort($event)" title="Reasoning effort">
+                  <svg mgIcon class="pick-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/></svg>
+                </mg-select>
               } @else {
                 <span class="model-label" [title]="'Agent model: ' + modelLabel()">{{ modelLabel() }}</span>
               }
-              @if (orgMode() === 'claude' && chat.streaming()) {
-                <button class="composer-send stop" type="button" (click)="chat.stopClaude()" aria-label="Stop Claude"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
+              @if ((orgMode() === 'claude' || orgMode() === 'antigravity') && chat.streaming()) {
+                <button class="composer-send stop" type="button" (click)="orgMode() === 'antigravity' ? chat.stopAntigravity() : chat.stopClaude()" [attr.aria-label]="orgMode() === 'antigravity' ? 'Stop Antigravity' : 'Stop Claude'"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
               } @else {
-                <button class="composer-send" [class.fly]="sentFlash()" type="button" (click)="send()" [disabled]="chat.streaming() || chat.uploading() || !input.trim() || needsClaudeSetup() || needsKeySetup()" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+                <button class="composer-send" [class.fly]="sentFlash()" type="button" (click)="send()" [disabled]="chat.streaming() || chat.uploading() || !input.trim() || needsClaudeSetup() || needsAntigravitySetup() || needsKeySetup()" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
               }
             </div>
           </div>
@@ -541,20 +573,44 @@ export class OrganizerPage implements OnDestroy {
   // Direct = in-app organizer chat. MCP = an external model drives the organizer; chat is hidden, Files + Inspector stay live.
   // Claude = the operator's own Claude Code login answers in this chat through Mr Goose's MCP tools (desktop app only).
   // New users start on Claude in the desktop app (no API key needed); the browser preview has no bridge.
-  readonly orgMode = signal<'direct' | 'claude' | 'mcp'>((() => {
-    const fallback = window.mrgoose?.claude ? 'claude' : 'direct';
-    try { const m = localStorage.getItem('mg.orgMode'); return m === 'mcp' || m === 'direct' || (m === 'claude' && window.mrgoose?.claude) ? m : fallback; } catch { return fallback; }
+  readonly orgMode = signal<'direct' | 'claude' | 'antigravity' | 'mcp'>((() => {
+    const fallback = window.mrgoose?.claude ? 'claude' : (window.mrgoose?.antigravity ? 'antigravity' : 'direct');
+    try {
+      const m = localStorage.getItem('mg.orgMode');
+      if (m === 'mcp' || m === 'direct') return m;
+      if (m === 'claude' && window.mrgoose?.claude) return m;
+      if (m === 'antigravity' && window.mrgoose?.antigravity) return m;
+      return fallback;
+    } catch { return fallback; }
   })());
-  setOrgMode(m: 'direct' | 'claude' | 'mcp') {
+  setOrgMode(m: 'direct' | 'claude' | 'antigravity' | 'mcp') {
     this.orgMode.set(m); try { localStorage.setItem('mg.orgMode', m); } catch { /* */ }
     if (m === 'claude') void this.checkClaude();
+    if (m === 'antigravity') void this.checkAgy();
   }
   readonly orgModeOptions: SegOption[] = [
     { value: 'direct', label: 'API', title: 'Chat here using an OpenRouter API key (pay per use)' },
     { value: 'claude', label: 'Claude', disabled: !this.backend.inElectron, title: this.backend.inElectron ? 'Chat here; your own Claude Code login does the work through Mr Goose tools' : 'Available in the desktop app' },
+    { value: 'antigravity', label: 'Antigravity', disabled: !window.mrgoose?.antigravity, title: window.mrgoose?.antigravity ? 'Chat here; your own Google Antigravity CLI (agy) login does the work through Mr Goose MCP tools' : 'Available in the desktop app' },
     { value: 'mcp', label: 'MCP', title: 'An external client such as Claude Desktop drives Mr Goose over MCP' },
   ];
   readonly claudeStatus = signal<ClaudeStatus | null>(null);
+  readonly agyStatus = signal<AntigravityStatus | null>(null);
+  readonly agyModels = signal<AntigravityModel[]>([]);
+  readonly agyBusy = signal(false);
+  readonly agyModel = signal((() => { try { return localStorage.getItem('mg.agyModel') || ''; } catch { return ''; } })());
+  setAgyModel(model: string) { this.agyModel.set(model); try { localStorage.setItem('mg.agyModel', model); } catch { /* */ } }
+  readonly agyEffortOptions: SelectOption[] = [
+    { value: '', label: 'Default' }, { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' }, { value: 'xhigh', label: 'Extra high' }, { value: 'max', label: 'Max' },
+  ];
+  readonly agyEffort = signal((() => { try { const v = localStorage.getItem('mg.agyEffort'); return v && ['low', 'medium', 'high', 'xhigh', 'max'].includes(v) ? v : ''; } catch { return ''; } })());
+  setAgyEffort(effort: string) { this.agyEffort.set(effort); try { localStorage.setItem('mg.agyEffort', effort); } catch { /* */ } }
+  readonly agyModelOptions = computed<SelectOption[]>(() => {
+    const list = this.agyModels().map(m => ({ value: m.id, label: m.label }));
+    return [{ value: '', label: this.agyStatus()?.model ? `Default (${this.agyStatus()?.model})` : 'Default model' }, ...list];
+  });
+  readonly agyLabel = computed(() => { const s = this.agyStatus(); return s?.installed ? `Antigravity CLI${s.version ? ' ' + s.version : ''} · your login` : 'Antigravity CLI'; });
   readonly scenarioOptions = computed(() => [{ value: '', label: 'Any scenario' }, ...this.ctx.scenarios().map(s => ({ value: s.code, label: s.name, hint: s.code }))]);
   readonly modelOptions = computed(() => [{ value: '', label: 'Any target model' }, ...this.ctx.models().map(m => ({ value: m.name, label: m.name }))]);
   /** Agent model for Claude mode (passed to Claude Code as --model). Opus unless the operator picked another. Remembered. */
@@ -617,9 +673,38 @@ export class OrganizerPage implements OnDestroy {
     const r = await window.mrgoose!.claude!.setup(kind);
     if (!r.ok) this.toast.err(r.message);
   }
+  async locateAgy() {
+    try { this.agyStatus.set(await window.mrgoose!.antigravity!.locate()); } catch { this.toast.err('Could not open the file picker'); }
+  }
+  private agyChecking = false;
+  async checkAgy() {
+    if (!window.mrgoose?.antigravity || this.agyChecking) return;
+    this.agyChecking = true;
+    try {
+      const s = await window.mrgoose.antigravity.status();
+      this.agyStatus.set(s);
+      if (s.installed && s.loggedIn && !this.agyModels().length) {
+        const res = await window.mrgoose.antigravity.models();
+        if (res.ok) this.agyModels.set(res.models);
+      }
+    } catch {
+      this.agyStatus.set({ installed: false, message: 'Could not check for Antigravity CLI.' });
+    } finally {
+      this.agyChecking = false;
+    }
+  }
+  async setupAgy(kind: 'signin' | 'mcp') {
+    if (kind === 'mcp') this.agyBusy.set(true);
+    try {
+      const r = await window.mrgoose!.antigravity!.setup(kind);
+      if (!r.ok) this.toast.err(r.message);
+      else if (kind === 'mcp') { this.toast.ok('Connected Mr Goose MCP in Antigravity'); await this.checkAgy(); }
+    } finally { if (kind === 'mcp') this.agyBusy.set(false); }
+  }
   /** Setup cards: shown only for the source in use, and only until it works. */
   readonly hasKey = signal<boolean | null>(null);
   readonly needsClaudeSetup = computed(() => { const s = this.claudeStatus(); return this.orgMode() === 'claude' && !!s && !(s.installed && s.loggedIn); });
+  readonly needsAntigravitySetup = computed(() => { const s = this.agyStatus(); return this.orgMode() === 'antigravity' && !!s && !(s.installed && s.loggedIn && s.mcpConfigured); });
   readonly needsKeySetup = computed(() => this.orgMode() === 'direct' && this.hasKey() === false);
   readonly savingKey = signal(false);
   keyDraft = '';
@@ -635,9 +720,9 @@ export class OrganizerPage implements OnDestroy {
     } catch { this.toast.err('Could not save the key'); }
     finally { this.savingKey.set(false); }
   }
-  // While Claude setup is showing, re-check every few seconds and whenever the window regains focus.
-  private setupPoll = setInterval(() => { if (this.needsClaudeSetup()) void this.checkClaude(); }, 4000);
-  private onFocus = () => { if (this.needsClaudeSetup()) void this.checkClaude(); };  // the effect() registers the active session when MCP is on
+  // While CLI setup is showing, re-check every few seconds and whenever the window regains focus.
+  private setupPoll = setInterval(() => { if (this.needsClaudeSetup()) void this.checkClaude(); if (this.needsAntigravitySetup()) void this.checkAgy(); }, 4000);
+  private onFocus = () => { if (this.needsClaudeSetup()) void this.checkClaude(); if (this.needsAntigravitySetup()) void this.checkAgy(); };  // the effect() registers the active session when MCP is on
   readonly sideOpen = computed(() => this.showFiles() || this.orgMode() === 'mcp');
 
   /** Side panel width set by dragging its left edge (null = default). Remembered between launches. */
@@ -878,6 +963,7 @@ export class OrganizerPage implements OnDestroy {
     void this.loadQuickActions();
     void this.ctx.load();
     if (this.orgMode() === 'claude') void this.checkClaude();
+    if (this.orgMode() === 'antigravity') void this.checkAgy();
     window.addEventListener('focus', this.onFocus);
     // Keep the backend's active organizer session in sync so MCP file tools follow the session the
     // operator is on — on mode switch AND whenever the active session changes while MCP is enabled.
@@ -907,7 +993,7 @@ export class OrganizerPage implements OnDestroy {
   ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); window.removeEventListener('focus', this.onFocus); }
 
   send() {
-    if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsClaudeSetup() || this.needsKeySetup()) return;
+    if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsClaudeSetup() || this.needsAntigravitySetup() || this.needsKeySetup()) return;
     const text = this.input; this.input = '';
     this.skillsOpen.set(false);
     if (this.composer) this.composer.nativeElement.style.height = '';
@@ -916,6 +1002,7 @@ export class OrganizerPage implements OnDestroy {
     this.freshFrom.set(this.chat.view().length);
     this.sentFlash.set(true); setTimeout(() => this.sentFlash.set(false), 450);
     if (this.orgMode() === 'claude') void this.chat.sendClaude(text, context, this.claudeModel(), this.claudeEffort());
+    else if (this.orgMode() === 'antigravity') void this.chat.sendAntigravity(text, context, this.agyModel() || undefined, this.agyEffort() || undefined);
     else void this.chat.send(text, context);
   }
 

@@ -50,11 +50,57 @@ function candidates({ env = process.env, platform = process.platform, home = os.
     list.push(path.join(home, '.local', 'bin', 'claude.exe'));
     if (env.APPDATA) list.push(path.join(env.APPDATA, 'npm', 'claude.cmd'));
   } else {
-    // GUI apps on macOS do not inherit the login shell's PATH.
+    // GUI apps on macOS/Linux do not inherit the login shell's PATH.
     list.push(path.join(home, '.local', 'bin', 'claude'), path.join(home, '.claude', 'local', 'claude'),
-      '/opt/homebrew/bin/claude', '/usr/local/bin/claude', '/usr/bin/claude');
+      path.join(home, '.npm-global', 'bin', 'claude'),
+      '/opt/homebrew/bin/claude', '/usr/local/bin/claude', '/usr/bin/claude', '/snap/bin/claude');
   }
   return list;
+}
+
+/** Find an executable on PATH without invoking a shell. */
+function findOnPath(name, env = process.env) {
+  if (!name || /[\s\0]/.test(name)) return null;
+  if (path.isAbsolute(name)) {
+    try { return fs.statSync(name).isFile() ? name : null; } catch { return null; }
+  }
+  for (const dir of String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean)) {
+    const full = path.join(dir, name);
+    try { if (fs.statSync(full).isFile()) return full; } catch { /* not here */ }
+  }
+  return null;
+}
+
+/** Pick an installed Linux terminal emulator and the argv to execute `sh <script>`. */
+function findLinuxTerminal(script, env = process.env) {
+  const candidates = [
+    ...(env.TERMINAL ? [{ bin: env.TERMINAL, args: ['-e', 'sh', script] }] : []),
+    { bin: 'x-terminal-emulator', args: ['-e', 'sh', script] },
+    { bin: 'konsole', args: ['-e', 'sh', script] },
+    { bin: 'gnome-terminal', args: ['--', 'sh', script] },
+    { bin: 'kgx', args: ['--', 'sh', script] },
+    { bin: 'xfce4-terminal', args: ['-x', 'sh', script] },
+    { bin: 'alacritty', args: ['-e', 'sh', script] },
+    { bin: 'kitty', args: ['sh', script] },
+    { bin: 'wezterm', args: ['start', '--', 'sh', script] },
+    { bin: 'xterm', args: ['-e', 'sh', script] },
+  ];
+  for (const item of candidates) {
+    const command = findOnPath(item.bin, env);
+    if (command) return { command, args: item.args };
+  }
+  return null;
+}
+
+/** Terminate a spawned process and its children (Windows taskkill tree; Unix process group). */
+function killTree(child, platform = process.platform, spawnImpl = spawn) {
+  if (!child) return;
+  if (platform === 'win32' && child.pid) {
+    try { spawnImpl('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); return; } catch { /* fall through */ }
+  } else if (platform !== 'win32' && child.pid) {
+    try { process.kill(-child.pid, 'SIGTERM'); return; } catch { /* not a process group leader or already gone */ }
+  }
+  try { child.kill(); } catch { /* already gone */ }
 }
 
 function findClaude(options) {
@@ -183,7 +229,7 @@ class ClaudeBridge {
   /** Remember the operator's Claude Code executable. Only a file named claude / claude.exe / claude.cmd. */
   choosePath(file) {
     if (typeof file !== 'string' || !path.isAbsolute(file) || !/^claude(\.exe|\.cmd)?$/i.test(path.basename(file)))
-      return { ok: false, message: 'Pick the Claude Code program (claude.exe).' };
+      return { ok: false, message: this.platform === 'win32' ? 'Pick the Claude Code program (claude.exe).' : 'Pick the Claude Code program (claude).' };
     try { if (!fs.statSync(file).isFile()) throw new Error(); } catch { return { ok: false, message: 'That file does not exist.' }; }
     fs.mkdirSync(this.directory, { recursive: true });
     fs.writeFileSync(path.join(this.directory, 'settings.json'), JSON.stringify({ path: file }, null, 2));
@@ -267,7 +313,7 @@ class ClaudeBridge {
     let child;
     try {
       // cwd is Mr Goose's own folder, so no project .mcp.json or .claude settings get picked up.
-      child = this.spawnImpl(how.command, how.args, { cwd: this.directory, env: this.childEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...how.options });
+      child = this.spawnImpl(how.command, how.args, { cwd: this.directory, env: this.childEnv(), detached: this.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...how.options });
     } catch (error) { for (const file of [configPath, briefPath]) { try { fs.unlinkSync(file); } catch { /* not written */ } } return fail('SPAWN_FAILED', String(error.message).slice(0, 300)); }
 
     const emit = (event) => this.emit({ requestId, ...event });
@@ -310,11 +356,7 @@ class ClaudeBridge {
   }
 
   kill(child) {
-    if (this.platform === 'win32' && child.pid) {
-      // A .cmd shim runs claude under cmd.exe; end the whole tree.
-      try { this.spawnImpl('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); return; } catch { /* fall through */ }
-    }
-    try { child.kill(); } catch { /* already gone */ }
+    killTree(child, this.platform, this.spawnImpl);
   }
 
   stopAll() { for (const id of [...this.running.keys()]) this.cancel(id); }
@@ -348,10 +390,14 @@ class ClaudeBridge {
     try {
       if (win) run('powershell.exe', ['-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]);
       else if (this.platform === 'darwin') run('osascript', ['-e', `tell application "Terminal" to do script "sh '${script.replace(/'/g, '')}'"`, '-e', 'tell application "Terminal" to activate']);
-      else run('x-terminal-emulator', ['-e', 'sh', script]);
+      else {
+        const term = findLinuxTerminal(script, process.env);
+        if (!term) return { ok: false, code: 'NO_TERMINAL', message: 'No supported terminal emulator found. Set TERMINAL or run the script manually.' };
+        run(term.command, term.args);
+      }
     } catch (error) { return { ok: false, code: 'SPAWN_FAILED', message: String(error.message).slice(0, 200) }; }
     return { ok: true };
   }
 }
 
-module.exports = { ClaudeBridge, createParser, buildArgs, findClaude, candidates, toolDetail, BRIEF, SERVER };
+module.exports = { ClaudeBridge, createParser, buildArgs, findClaude, candidates, findOnPath, findLinuxTerminal, killTree, toolDetail, writtenTry, BRIEF, SERVER, SESSION_ID, REQUEST_ID, MAX_PROMPT, MODEL, EFFORTS };

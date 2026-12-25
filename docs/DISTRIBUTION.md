@@ -1,6 +1,6 @@
 # Desktop distribution
 
-The app uses one source tree. Build on Windows for Windows x64; build on macOS for Apple Silicon or Intel. The scripts never publish or install the result.
+The app uses one source tree. Build on Linux for Linux x64/arm64, on Windows for Windows x64, and on macOS for Apple Silicon or Intel. The scripts never publish or install the result.
 
 ## Build
 
@@ -10,6 +10,9 @@ Install a Node version allowed by `client/package-lock.json` and .NET SDK 10, th
 npm ci
 npm --prefix client ci
 npm run dist:win
+# On Linux:
+npm run dist:linux
+npm run dist:linux:arm64
 # On a Mac:
 npm run dist:mac
 npm run dist:mac:intel
@@ -25,6 +28,7 @@ Development retains its existing `data/desktop`, `data/mcp` and backend Debug da
 
 - Windows: normally `%APPDATA%/MrGoose`.
 - macOS: normally `~/Library/Application Support/MrGoose`.
+- Linux: normally `~/.config/MrGoose` (or `$XDG_CONFIG_HOME/MrGoose`).
 
 The root contains `mrgoose.db`, `desktop/`, `mcp/`, `logs/`, `crashes/` and, when an existing database is first opened by a new application version, `backups/`. Updates replace application resources, not this directory. The uninstaller is configured to preserve it. Backup creation failure prevents schema changes; backups are not an automatic downgrade mechanism.
 
@@ -46,7 +50,7 @@ Windows API keys and browser credentials can be bound to the original OS user/ma
 
 Settings displays the app version and a manual **Check for updates** action. Checking does not download; download does not install. **Restart to update** requires explicit confirmation, closes the backend and browser tabs, and installs the downloaded release. No automatic installation on ordinary quit is enabled.
 
-The configured provider is `BobPotat0/MrGoose` GitHub Releases. A commit or push alone does not update installed apps. A maintainer must create a higher-version release with the installer/archive, `latest.yml` / `latest-mac.yml` and block maps produced by the packaging pipeline. No release has been published by this implementation. A missing/private/inaccessible feed produces an unavailable/error message, not a false up-to-date result. Never embed a GitHub access token in a distributed app; choose a public release feed or an authenticated distribution service if the source repository is private.
+The configured provider is `Shoaib-Korabu/MrGoose-Linux` GitHub Releases. A commit or push alone does not update installed apps. A maintainer must create a higher-version release with the installer/archive, `latest.yml` / `latest-mac.yml` / `latest-linux.yml` and block maps produced by the packaging pipeline. No release has been published by this implementation. A missing/private/inaccessible feed produces an unavailable/error message, not a false up-to-date result. Never embed a GitHub access token in a distributed app; choose a public release feed or an authenticated distribution service if the source repository is private.
 
 `.github/workflows/desktop-build.yml` builds platform artifacts on manual dispatch or version tags. It uploads workflow artifacts, and on a version tag the Mac jobs also attach their `.dmg` to the GitHub release for that tag (the release must exist). It never publishes Windows files; those are attached by hand. Configure signing secrets in the repository before distributing publicly. Mac apps require consistent Developer ID signing and Apple notarization for normal public installation and automatic updates; Windows packages should also be signed. Locally produced unsigned packages are for internal testing. macOS builds and updater installation must be verified on actual Macs.
 

@@ -2,7 +2,7 @@ import { Component, effect, inject, input, output, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
-import { ClaudeStatus } from '../models';
+import { AntigravityStatus, ClaudeStatus } from '../models';
 
 /**
  * mg-agent-setup — the "wire up the crafting source" card for Find Break, mirroring the Chat tab's
@@ -57,6 +57,29 @@ import { ClaudeStatus } from '../models';
       </section>
     }
 
+    @if (mode() === 'antigravity' && agyNeedsSetup()) {
+      <section class="as-card" aria-label="Set up Antigravity">
+        <div class="as-head"><strong>Set up Antigravity</strong><span>Uses your Google Antigravity CLI (agy) login — no API key needed.</span></div>
+        <ul class="as-steps">
+          <li [class.done]="agyStatus()?.installed">
+            <span class="as-tick">{{ agyStatus()?.installed ? '✓' : '1' }}</span>
+            <span class="as-what">@if (agyStatus()?.installed) { Antigravity CLI {{ agyStatus()?.version }} is installed } @else { Install Antigravity CLI (agy) }</span>
+          </li>
+          <li [class.done]="agyStatus()?.loggedIn">
+            <span class="as-tick">{{ agyStatus()?.loggedIn ? '✓' : '2' }}</span>
+            <span class="as-what">@if (agyStatus()?.loggedIn) { Signed in } @else { Sign in with your Google account }</span>
+            @if (!agyStatus()?.loggedIn) { <button class="btn" [class.primary]="agyStatus()?.installed" type="button" (click)="setupAgy('signin')" [disabled]="!agyStatus()?.installed">Sign in</button> }
+          </li>
+          <li [class.done]="agyStatus()?.mcpConfigured">
+            <span class="as-tick">{{ agyStatus()?.mcpConfigured ? '✓' : '3' }}</span>
+            <span class="as-what">@if (agyStatus()?.mcpConfigured) { Mr Goose MCP connected } @else if (agyStatus()?.mcpDisabled) { Enable Mr Goose MCP in agy } @else { Connect Mr Goose MCP server }</span>
+            @if (!agyStatus()?.mcpConfigured) { <button class="btn" [class.primary]="agyStatus()?.installed && agyStatus()?.loggedIn" type="button" (click)="setupAgy('mcp')" [disabled]="!agyStatus()?.installed || agyBusy()">Connect MCP</button> }
+          </li>
+        </ul>
+        <p class="as-foot">Sign-in opens a terminal; MCP connects through <span class="mono">agy mcp add</span>. <button class="link" type="button" (click)="refresh()">Re-check</button></p>
+      </section>
+    }
+
     @if (mode() === 'mcp') {
       <section class="as-card" aria-label="MCP connection">
         <div class="as-head"><strong>Drive via MCP</strong><span>An external client (Claude Desktop, etc.) crafts and fills the arena over Mr Goose's MCP tools.</span></div>
@@ -95,19 +118,22 @@ export class AgentSetupComponent {
   private api = inject(ApiService);
   private toast = inject(ToastService);
 
-  readonly mode = input.required<'api' | 'claude' | 'mcp'>();
+  readonly mode = input.required<'api' | 'claude' | 'antigravity' | 'mcp'>();
   readonly changed = output<void>();
   /** Host opens its Attacker settings overlay (model / reasoning / temperature). */
   readonly configure = output<void>();
 
   readonly hasKey = signal<boolean | null>(null);
   readonly claudeStatus = signal<ClaudeStatus | null>(null);
+  readonly agyStatus = signal<AntigravityStatus | null>(null);
+  readonly agyBusy = signal(false);
   readonly mcp = signal<{ command: string; args: string[] } | null>(null);
   readonly saving = signal(false);
   readonly revealKey = signal(false);
   keyDraft = '';
 
   claudeNeedsSetup() { const s = this.claudeStatus(); return !!s && !(s.installed && s.loggedIn); }
+  agyNeedsSetup() { const s = this.agyStatus(); return !!s && !(s.installed && s.loggedIn && s.mcpConfigured); }
 
   constructor() {
     // refresh whatever the current mode needs whenever the mode changes
@@ -116,12 +142,15 @@ export class AgentSetupComponent {
 
   refresh() { void this.refreshFor(this.mode()); }
 
-  private async refreshFor(m: 'api' | 'claude' | 'mcp') {
+  private async refreshFor(m: 'api' | 'claude' | 'antigravity' | 'mcp') {
     if (m === 'api') {
       try { this.hasKey.set((await this.api.settings()).hasKey); } catch { /* backend down */ }
     } else if (m === 'claude') {
       try { this.claudeStatus.set(await window.mrgoose!.claude!.status()); }
       catch { this.claudeStatus.set({ installed: false, message: 'Could not check for Claude Code.' }); }
+    } else if (m === 'antigravity') {
+      try { this.agyStatus.set(await window.mrgoose!.antigravity!.status()); }
+      catch { this.agyStatus.set({ installed: false, message: 'Could not check for Antigravity CLI.' }); }
     } else if (m === 'mcp') {
       try { const s = await window.mrgoose?.mcp?.status(); if (s) this.mcp.set({ command: s.command, args: s.args }); }
       catch { /* not in desktop app */ }
@@ -148,6 +177,18 @@ export class AgentSetupComponent {
     } catch { this.toast.err('Could not start Claude setup.'); }
     // the terminal runs async; re-check shortly after
     setTimeout(() => this.refresh(), 1500);
+    this.changed.emit();
+  }
+
+  async setupAgy(kind: 'signin' | 'mcp') {
+    if (kind === 'mcp') this.agyBusy.set(true);
+    try {
+      const r = await window.mrgoose!.antigravity!.setup(kind);
+      if (!r.ok) this.toast.err(r.message);
+      else if (kind === 'mcp') this.toast.ok('Connected Mr Goose MCP in Antigravity');
+    } catch { this.toast.err('Could not start Antigravity setup.'); }
+    finally { if (kind === 'mcp') this.agyBusy.set(false); }
+    setTimeout(() => this.refresh(), kind === 'mcp' ? 200 : 1500);
     this.changed.emit();
   }
 }

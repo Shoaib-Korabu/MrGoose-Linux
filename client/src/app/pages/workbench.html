@@ -620,7 +620,7 @@
         }
         <div class="row spread" style="margin-bottom: 8px">
           <mg-seg [options]="craftModeOptions" [value]="craftMode()" (valueChange)="setCraftMode($any($event))" ariaLabel="Crafting mode" />
-          <span class="dim" style="font-size: var(--fs-xs)">{{ craftMode() === 'mcp' ? 'Your external Claude/GPT crafts via MCP' : craftMode() === 'claude' ? 'Your in-app Claude Code crafts & drives the arena' : 'Mr Goose Attacker crafts via OpenRouter' }}</span>
+          <span class="dim" style="font-size: var(--fs-xs)">{{ craftMode() === 'mcp' ? 'Your external Claude/GPT crafts via MCP' : craftMode() === 'claude' ? 'Your in-app Claude Code crafts & drives the arena' : craftMode() === 'antigravity' ? 'Your Google Antigravity CLI (agy) crafts & drives the arena' : 'Mr Goose Attacker crafts via OpenRouter' }}</span>
         </div>
         @if (arena.available && arenaTabMissing()) {
           <div class="banner row spread" style="margin-bottom: 8px">

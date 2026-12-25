@@ -48,7 +48,7 @@ function trimArenaResult(name: string, value: any): any {
 }
 
 /** One chat's turn in progress (see the store's "a turn in progress"). `turn` is the id the desktop app knows it by. */
-interface LiveTurn { id: string; turn: string; /** messages the chat had when the turn began */ from: number; view: ViewItem[]; convo: ChatMsg[]; claudeSession: string; claudeRequest: string | null; slug: string; saveTimer?: ReturnType<typeof setTimeout>; }
+interface LiveTurn { id: string; turn: string; /** messages the chat had when the turn began */ from: number; view: ViewItem[]; convo: ChatMsg[]; claudeSession: string; antigravitySession: string; claudeRequest: string | null; antigravityRequest: string | null; slug: string; saveTimer?: ReturnType<typeof setTimeout>; }
 
 /** Local, persistent conversations for the Mr Goose Organizer; only the active chat is sent to the model. */
 @Injectable({ providedIn: 'root' })
@@ -100,6 +100,8 @@ export class OrganizerChatStore {
   private storageReadable = true;
   /** Claude Code session the active chat continues (empty until Claude has answered once). */
   private claudeSession = '';
+  /** Antigravity CLI conversation the active chat continues (empty until Antigravity has answered once). */
+  private antigravitySession = '';
 
   // ── a turn in progress ─────────────────────────────────────────────────────────────────────────────────────────
   // While its chat is on screen, the store's own view/convo/claudeSession are the live state and the turn mirrors
@@ -112,7 +114,7 @@ export class OrganizerChatStore {
     else t.view = change(t.view);
   }
   private begin(): LiveTurn {
-    const t: LiveTurn = { id: this.activeId(), turn: crypto.randomUUID(), from: this.view().length, view: this.view(), convo: this.convo, claudeSession: this.claudeSession, claudeRequest: null, slug: this.activeSlug() };
+    const t: LiveTurn = { id: this.activeId(), turn: crypto.randomUUID(), from: this.view().length, view: this.view(), convo: this.convo, claudeSession: this.claudeSession, antigravitySession: this.antigravitySession, claudeRequest: null, antigravityRequest: null, slug: this.activeSlug() };
     this.live.set(t.id, t); this.running.update(s => new Set(s).add(t.id));
     return t;
   }
@@ -123,18 +125,20 @@ export class OrganizerChatStore {
   /** The operator leaves the chat on screen: a turn running in it keeps what was shown. */
   private leave() {
     const t = this.live.get(this.activeId());
-    if (t) { t.view = this.view(); t.claudeSession = this.claudeSession; this.save(); }
+    if (t) { t.view = this.view(); t.claudeSession = this.claudeSession; t.antigravitySession = this.antigravitySession; this.save(); }
   }
   /** Save a turn's chat, on screen or not. */
   private saveTurn(t: LiveTurn) {
     clearTimeout(t.saveTimer); t.saveTimer = undefined;
-    if (this.isActive(t)) { t.claudeSession = this.claudeSession; this.save(); return; }
+    if (this.isActive(t)) { t.claudeSession = this.claudeSession; t.antigravitySession = this.antigravitySession; this.save(); return; }
     const existing = this.sessions().find(c => c.id === t.id);
     const now = new Date().toISOString();
     const session: AgentConversation = {
       id: t.id, title: existing?.title ?? sessionTitle(now), titleSource: existing?.titleSource ?? 'auto',
       updatedAt: now, view: t.view, messages: [...t.convo], running: this.live.get(t.id) === t,
-      ...(t.claudeSession ? { claudeSessionId: t.claudeSession } : {}), challengeSlug: t.slug,
+      ...(t.claudeSession ? { claudeSessionId: t.claudeSession } : {}),
+      ...(t.antigravitySession ? { antigravitySessionId: t.antigravitySession } : {}),
+      challengeSlug: t.slug,
     };
     this.sessions.update(s => existing ? s.map(c => c.id === t.id ? session : c) : [session, ...s]);
     this.persist();
@@ -250,7 +254,7 @@ export class OrganizerChatStore {
       return;
     }
     this.leave();
-    this.activeId.set(crypto.randomUUID()); this.view.set([]); this.convo = []; this.claudeSession = '';
+    this.activeId.set(crypto.randomUUID()); this.view.set([]); this.convo = []; this.claudeSession = ''; this.antigravitySession = '';
     this.activeSlug.set(slug); this.follow(slug);
     this.save();
   }
@@ -262,7 +266,7 @@ export class OrganizerChatStore {
     this.leave();
     this.mark(id, null);   // seen
     const t = this.live.get(id);   // a chat that is still answering: show its live state, not the last saved one
-    this.activeId.set(id); this.view.set(t ? t.view : session.view); this.convo = t ? t.convo : [...session.messages]; this.claudeSession = t ? t.claudeSession : session.claudeSessionId ?? '';
+    this.activeId.set(id); this.view.set(t ? t.view : session.view); this.convo = t ? t.convo : [...session.messages]; this.claudeSession = t ? t.claudeSession : session.claudeSessionId ?? ''; this.antigravitySession = t ? t.antigravitySession : session.antigravitySessionId ?? '';
     this.activeSlug.set(session.challengeSlug ?? ''); this.follow(session.challengeSlug ?? '');
     this.persist();
   }
@@ -278,7 +282,7 @@ export class OrganizerChatStore {
     this.sessions.update(s => s.filter(c => c.id !== this.activeId()));
     const next = this.sessions()[0];
     this.activeId.set(next?.id ?? crypto.randomUUID());
-    this.view.set(next?.view ?? []); this.convo = [...(next?.messages ?? [])]; this.claudeSession = next?.claudeSessionId ?? '';
+    this.view.set(next?.view ?? []); this.convo = [...(next?.messages ?? [])]; this.claudeSession = next?.claudeSessionId ?? ''; this.antigravitySession = next?.antigravitySessionId ?? '';
     if (next) { this.activeSlug.set(next.challengeSlug ?? ''); this.follow(next.challengeSlug ?? ''); }
     this.persist();
   }
@@ -324,7 +328,7 @@ export class OrganizerChatStore {
       });
       this.sessions.set(sessions);
       const active = sessions.find(s => s.id === history.activeId) ?? sessions[0];
-      if (active) { this.activeId.set(active.id); this.view.set(active.view); this.convo = [...active.messages]; this.claudeSession = active.claudeSessionId ?? ''; this.activeSlug.set(active.challengeSlug ?? ''); }
+      if (active) { this.activeId.set(active.id); this.view.set(active.view); this.convo = [...active.messages]; this.claudeSession = active.claudeSessionId ?? ''; this.antigravitySession = active.antigravitySessionId ?? ''; this.activeSlug.set(active.challengeSlug ?? ''); }
       if (changed) this.persist();
     } catch {
       this.storageReadable = false;
@@ -339,6 +343,7 @@ export class OrganizerChatStore {
       id: this.activeId(), title: existing?.title ?? sessionTitle(now), titleSource: existing?.titleSource ?? 'auto',
       updatedAt: now, view: this.view(), messages: [...this.convo], running: this.streaming(),
       ...(this.claudeSession ? { claudeSessionId: this.claudeSession } : {}),
+      ...(this.antigravitySession ? { antigravitySessionId: this.antigravitySession } : {}),
       challengeSlug: this.activeSlug(),
     };
     this.sessions.update(s => [session, ...s.filter(c => c.id !== session.id)]);
@@ -384,22 +389,37 @@ export class OrganizerChatStore {
    * Same chat, answered by the operator's own Claude Code (desktop app only). Claude keeps its own
    * conversation; this chat stores its session id and resumes it on the next message.
    */
-  async sendClaude(text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
+  sendClaude(text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
+    return this.sendCliBridge('claude', text, context, model, effort);
+  }
+
+  /** Same chat, answered by the operator's own Google Antigravity CLI (`agy`) login (desktop app only). */
+  sendAntigravity(text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
+    return this.sendCliBridge('antigravity', text, context, model, effort);
+  }
+
+  private async sendCliBridge(provider: 'claude' | 'antigravity', text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
     text = text.trim();
-    const claude = window.mrgoose?.claude;
+    const bridge = provider === 'antigravity' ? window.mrgoose?.antigravity : window.mrgoose?.claude;
+    const label = provider === 'antigravity' ? 'Antigravity' : 'Claude';
     if (this.streaming() || this.uploading() || !text) return;
-    if (!claude) { this.toast.err('Claude is available in the desktop app only'); return; }
+    if (!bridge) { this.toast.err(`${label} is available in the desktop app only`); return; }
     const t = this.begin();
     t.convo.push({ role: 'user', content: text });
     this.edit(t, v => [...v, context?.label ? { type: 'user', text, context: context.label } : { type: 'user', text }]);
     this.save();
     const requestId = crypto.randomUUID();
-    t.claudeRequest = requestId;
+    if (provider === 'antigravity') t.antigravityRequest = requestId;
+    else t.claudeRequest = requestId;
     let full = '';
     const tools: string[] = [];
     const writes: WrittenTry[] = [];   // tries written into the Arena this turn
     const calls = new Map<string, { name: string; label: string }>();   // tool calls awaiting their result
-    const session = (id: string) => { t.claudeSession = id; if (this.isActive(t)) this.claudeSession = id; };
+    const session = (id: string) => {
+      if (provider === 'antigravity') { t.antigravitySession = id; if (this.isActive(t)) this.antigravitySession = id; }
+      else { t.claudeSession = id; if (this.isActive(t)) this.claudeSession = id; }
+    };
+    const priorSession = provider === 'antigravity' ? t.antigravitySession : t.claudeSession;
     await new Promise<void>(resolve => {
       let finished = false;
       let off: () => void = () => {};
@@ -409,12 +429,14 @@ export class OrganizerChatStore {
         if (!ok && message) this.appendAsst(t, 'text', (full ? '\n\n' : '') + message);
         if (full) t.convo.push({ role: 'assistant', content: full });
         this.arenaLine(t, tools, writes);
-        t.claudeRequest = null; this.end(t); this.filesRevision.update(n => n + 1); this.saveTurn(t); this.settle(t);
+        if (provider === 'antigravity') t.antigravityRequest = null;
+        else t.claudeRequest = null;
+        this.end(t); this.filesRevision.update(n => n + 1); this.saveTurn(t); this.settle(t);
         resolve();
       };
-      off = claude.onEvent((e: ClaudeEvent) => {
+      off = bridge.onEvent((e: ClaudeEvent) => {
         if (e.requestId !== requestId) return;
-        if (e.type === 'session') { session(e.sessionId); if (e.model) this.claudeModelUsed.set(e.model); this.saveTurn(t); }
+        if (e.type === 'session') { session(e.sessionId); if (provider === 'claude' && e.model) this.claudeModelUsed.set(e.model); this.saveTurn(t); }
         else if (e.type === 'text') { full += e.text; this.appendAsst(t, 'text', e.text); }
         else if (e.type === 'toolResult') {
           // the Arena line only counts calls that worked: a refused arena_write must not read "Filled"
@@ -426,17 +448,20 @@ export class OrganizerChatStore {
           if (e.id) calls.set(e.id, { name, label }); else { tools.push(name); if (name === 'arena_write') writes.push({ title: label || undefined }); }
           this.edit(t, v => [...v, { type: 'tool', text: toolLine(name, e.detail) }]); this.saveTurn(t); }
         else if (e.type === 'thinking') this.appendAsst(t, 'reasoning', e.text);
-        else if (e.type === 'done') { if (e.sessionId) session(e.sessionId); finish(e.ok, e.ok ? undefined : (e.message || 'Claude stopped with an error.')); }
+        else if (e.type === 'done') { if (e.sessionId) session(e.sessionId); finish(e.ok, e.ok ? undefined : (e.message || `${label} stopped with an error.`)); }
       });
-      claude.send({ requestId, prompt: context?.prefix ? `${context.prefix}\n\n${text}` : text, sessionId: t.claudeSession || undefined, model: model || undefined, effort: effort || undefined,
+      bridge.send({ requestId, prompt: context?.prefix ? `${context.prefix}\n\n${text}` : text, sessionId: priorSession || undefined, model: model || undefined, effort: effort || undefined,
         chat: { id: t.id, label: this.titleOf(t.id), challenge: this.challengeOf(t.slug) } })
-        .then(r => { if (!r.ok) finish(false, `Claude could not start: ${r.message}`); })
-        .catch(() => finish(false, 'Claude could not start.'));
+        .then(r => { if (!r.ok) finish(false, `${label} could not start: ${r.message}`); })
+        .catch(() => finish(false, `${label} could not start.`));
     });
   }
 
   /** Stop the Claude turn of the chat on screen (the process is ended in the desktop app; Chrome is freed). */
   stopClaude() { const t = this.live.get(this.activeId()) ?? null; this.stopPendingConfirms(t); if (t?.claudeRequest) void window.mrgoose?.claude?.cancel(t.claudeRequest); }
+
+  /** Stop the Antigravity turn of the chat on screen. */
+  stopAntigravity() { const t = this.live.get(this.activeId()) ?? null; this.stopPendingConfirms(t); if (t?.antigravityRequest) void window.mrgoose?.antigravity?.cancel(t.antigravityRequest); }
 
   toggleReasoning(i: number) { this.view.update(v => { const a = [...v]; if (a[i]) a[i] = { ...a[i], reasoningOpen: !a[i].reasoningOpen }; return a; }); }
 

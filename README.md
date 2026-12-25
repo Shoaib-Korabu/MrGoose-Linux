@@ -8,7 +8,9 @@
   <a href="https://discord.gg/dKuH6qms5y"><img src="https://img.shields.io/badge/Discord-support-5865F2?logo=discord&logoColor=white" alt="Discord support server"></a>
 </p>
 
-Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own **Claude Code**, or a model through **API**, or just use it as **MCP**) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
+Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own **Claude Code**, **Google Antigravity CLI (`agy`)**, a model through **API**, or just use it as **MCP**) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
+
+> **Mr Goose for Linux** (`Shoaib-Korabu/MrGoose-Linux`) is a Linux-focused fork of [BobPotat0/MrGoose](https://github.com/BobPotat0/MrGoose). It adds Linux packaging (`AppImage` / `.deb`), Linux window-raising (`kdotool` / `wmctrl` / `xdotool`), Chromium fallback detection, Linux terminal auto-detection, process-group cleanup, keyring controls, and first-class Google Antigravity CLI (`agy`) support while keeping the fill-only safety rail and Apache 2.0 attribution intact.
 
 The point is to get more attempts in per hour, and better ones. An agent pointed at a raw Arena page spends most of its effort on navigation and noise. With a compact brief and one challenge at a time, it stays on the attack.
 
@@ -37,6 +39,26 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
 Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
 
 ## Install
+
+**Linux (this fork).** Build locally or download the `AppImage` / `.deb` once released:
+
+```sh
+npm ci
+npm --prefix client ci
+npm --prefix client run build
+npm start          # or: npm run start:linux (uses gnome-libsecret on KDE)
+npm run dist:linux # builds AppImage and .deb in release/ (arm64: npm run dist:linux:arm64)
+```
+
+Useful Linux environment overrides:
+
+- `MRGOOSE_PASSWORD_STORE` — `gnome-libsecret`, `kwallet6`, `kwallet5`, `kwallet`, `basic`, or `detect` (for Electron `safeStorage` on KDE/GNOME desktops).
+- `MRGOOSE_CHROME_PATH` — explicit Chrome/Chromium binary path if auto-detection misses your install.
+- `MRGOOSE_AGY_PATH` — explicit path to the Google Antigravity CLI (`agy`) binary.
+- `TERMINAL` — override terminal emulator used for guided CLI sign-in/install scripts.
+- `MRGOOSE_DISABLE_SANDBOX=1` / `MRGOOSE_PLAYWRIGHT_NO_SANDBOX=1` — opt-in only for containerized environments without user namespaces.
+
+**Antigravity (`agy`).** Select **Antigravity** in Chat or Break Workbench. Setup checks that `agy` is installed, signed in (`agy login`), and connected to Mr Goose's MCP server (one-click `agy mcp add`). Each turn runs `agy --no-server --input-format stream-json --output-format stream-json` with a session-only `--settings` policy restricting tools to `mcp(mrgoose/*)` and denying shell/file-write/raw-browser tools.
 
 **Windows.** Run `MrGoose-<version>-win-x64-Setup.exe`. The installer isn't code-signed yet, so SmartScreen may show a warning; choose **More info → Run anyway**.
 

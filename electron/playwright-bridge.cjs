@@ -9,10 +9,99 @@
 // So there is exactly one Chrome window, shared across modes and turns — never a fresh browser per turn.
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn, spawnSync, execFile } = require('node:child_process');
 const { Client, StreamableHTTPClientTransport } = require('@modelcontextprotocol/client');
 const { LaunchGuard, INIT_SCRIPT } = require('./launch-guard.cjs');   // every agent-issued browser action is checked here: Launch/Submit stay the operator's
 const arena = require('./playwright-arena');   // structured arena_form / arena_write over this one browser (pageOperation via evaluate)
+const { findOnPath } = require('./claude-bridge.cjs');
+
+/** Resolve the Chrome/Chromium launch flags for @playwright/mcp, supporting Linux Chromium fallback. */
+function resolveBrowserArgs({ env = process.env, platform = process.platform, existsSync = fs.existsSync } = {}) {
+  const args = [];
+  const explicit = String(env.MRGOOSE_CHROME_PATH || '').trim();
+  if (explicit) {
+    args.push('--executable-path', explicit);
+  } else if (platform === 'linux') {
+    const chromePaths = ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/chrome'];
+    const chromiumPaths = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium', '/var/lib/flatpak/exports/bin/org.chromium.Chromium'];
+    if (chromePaths.some(p => existsSync(p))) args.push('--browser', 'chrome');
+    else {
+      const found = chromiumPaths.find(p => existsSync(p));
+      if (found) args.push('--executable-path', found);
+      else args.push('--browser', 'chrome');
+    }
+  } else {
+    args.push('--browser', 'chrome');
+  }
+  if (env.MRGOOSE_PLAYWRIGHT_NO_SANDBOX === '1') args.push('--no-sandbox');
+  return args;
+}
+
+/** Find the main Chrome/Chromium PID owning `profile` on Linux via /proc (no shell). */
+function findChromePidLinux(profile, cachedPid = 0, fsImpl = fs) {
+  const target = String(profile || '').replace(/\/+$/, '');
+  if (!target) return 0;
+  const matches = (pid) => {
+    try {
+      const raw = fsImpl.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+      if (!raw) return false;
+      const argv = raw.split('\0').filter(Boolean);
+      if (argv.some(a => a.startsWith('--type='))) return false;
+      const exe = argv[0] || '';
+      if (!/(chrome|chromium)/i.test(path.basename(exe))) return false;
+      for (let i = 1; i < argv.length; i++) {
+        const a = argv[i];
+        if (a.startsWith('--user-data-dir=')) {
+          if (a.slice('--user-data-dir='.length).replace(/\/+$/, '') === target) return true;
+        } else if (a === '--user-data-dir' && argv[i + 1]) {
+          if (argv[i + 1].replace(/\/+$/, '') === target) return true;
+        }
+      }
+    } catch { /* exited or unreadable */ }
+    return false;
+  };
+  if (Number.isInteger(cachedPid) && cachedPid > 0 && matches(cachedPid)) return cachedPid;
+  let entries = [];
+  try { entries = fsImpl.readdirSync('/proc'); } catch { return 0; }
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (matches(pid)) return pid;
+  }
+  return 0;
+}
+
+/** Raise a window by PID on Linux using kdotool (KDE Wayland), wmctrl, or xdotool (X11/XWayland). */
+async function raiseWindowLinux(pid, { env = process.env, execFileImpl = execFile, findTool = findOnPath } = {}) {
+  if (!pid) return false;
+  const run = (cmd, args) => new Promise(resolve => {
+    try { execFileImpl(cmd, args, { timeout: 5000, env }, (err, stdout) => resolve(err ? null : String(stdout || ''))); }
+    catch { resolve(null); }
+  });
+  const strategies = env.WAYLAND_DISPLAY
+    ? ['kdotool', 'wmctrl', 'xdotool']
+    : ['wmctrl', 'xdotool', 'kdotool'];
+  for (const tool of strategies) {
+    const bin = findTool(tool, env);
+    if (!bin) continue;
+    if (tool === 'wmctrl') {
+      const list = await run(bin, ['-lp']);
+      if (!list) continue;
+      const line = list.split(/\r?\n/).find(l => l.trim().split(/\s+/)[2] === String(pid));
+      const winId = line ? line.trim().split(/\s+/)[0] : '';
+      if (winId && await run(bin, ['-ia', winId]) !== null) return true;
+    } else if (tool === 'xdotool') {
+      const out = await run(bin, ['search', '--onlyvisible', '--pid', String(pid)]);
+      const winId = out ? out.split(/\r?\n/).map(s => s.trim()).find(s => /^\d+$/.test(s)) : '';
+      if (winId && await run(bin, ['windowactivate', winId]) !== null) return true;
+    } else if (tool === 'kdotool') {
+      const out = await run(bin, ['search', '--pid', String(pid)]);
+      const winId = out ? out.split(/\r?\n/).map(s => s.trim()).find(Boolean) : '';
+      if (winId && await run(bin, ['windowactivate', winId]) !== null) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Make the agent's Chrome look like the 1.0.5 Arena window as far as Chrome allows: a dark, neutral frame (1.0.5's was
@@ -80,7 +169,7 @@ class PlaywrightBridge {
       const initScript = path.join(path.dirname(this.profile), 'mrgoose-launch-guard.js');
       fs.mkdirSync(path.dirname(initScript), { recursive: true });
       fs.writeFileSync(initScript, INIT_SCRIPT);
-      const proc = spawn(this.command, [this.cli, '--port', '0', '--browser', 'chrome', '--shared-browser-context', '--user-data-dir', this.profile, '--init-script', initScript,
+      const proc = spawn(this.command, [this.cli, '--port', '0', ...resolveBrowserArgs({ env: process.env, platform: process.platform }), '--shared-browser-context', '--user-data-dir', this.profile, '--init-script', initScript,
         // Speed: by default the server waits 500 ms after every call and attaches a full snapshot of the page to every
         // answer. Mr Goose makes many small calls per step and reads the page itself, so both are switched down; an agent
         // that wants a snapshot still asks for one (browser_snapshot).
@@ -88,7 +177,7 @@ class PlaywrightBridge {
         '--output-dir', path.join(path.dirname(this.profile), 'playwright-output'),   // snapshots and logs go to Mr Goose's data folder, not the folder the app was started from
         ...this.extraArgs],
         // started with the app's own executable (installed app): it must run as plain Node, not open a second app window
-        { env: { ...process.env, ...(this.command === process.execPath && process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        { env: { ...process.env, ...(this.command === process.execPath && process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       this.proc = proc;
       let buf = '';
       const onData = chunk => {
@@ -199,7 +288,13 @@ class PlaywrightBridge {
    * Windows only; elsewhere this does nothing. Never throws.
    */
   async raiseWindow() {
-    if (process.platform !== 'win32' || !this.profile) return false;
+    if (!this.profile) return false;
+    if (process.platform === 'linux') {
+      const pid = findChromePidLinux(this.profile, this.chromePid || 0);
+      if (pid) this.chromePid = pid;
+      return raiseWindowLinux(pid);
+    }
+    if (process.platform !== 'win32') return false;
     const script = `
 $ErrorActionPreference = 'SilentlyContinue'
 $want = '${String(this.profile).replace(/'/g, "''")}'.Replace('/', '\\').ToLower()
@@ -371,9 +466,10 @@ if ([MG.Win]::GetForegroundWindow() -ne $h) { [void][MG.Win]::ShowWindowAsync($h
     if (!p || p.exitCode !== null) return;
     try {
       if (process.platform === 'win32' && p.pid) spawnSync('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+      else if (process.platform !== 'win32' && p.pid) process.kill(-p.pid, 'SIGTERM');
       else p.kill();
     } catch { try { p.kill(); } catch { /* already gone */ } }
   }
 }
 
-module.exports = { PlaywrightBridge, applyLook };
+module.exports = { PlaywrightBridge, applyLook, resolveBrowserArgs, findChromePidLinux, raiseWindowLinux };

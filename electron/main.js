@@ -9,6 +9,16 @@ const { resolveRuntimePaths } = require('./runtime-paths');
 // Electron requires these directories to exist and sessionData must be set before ready.
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 if (app.isPackaged) app.setName('MrGoose');
+if (process.platform === 'linux') {
+  app.setDesktopName?.('mrgoose.desktop');
+  const passwordStore = String(process.env.MRGOOSE_PASSWORD_STORE || '').trim();
+  if (['basic', 'gnome-libsecret', 'kwallet', 'kwallet5', 'kwallet6', 'detect'].includes(passwordStore) && !app.commandLine.hasSwitch('password-store')) {
+    app.commandLine.appendSwitch('password-store', passwordStore);
+  }
+  if (process.env.MRGOOSE_DISABLE_SANDBOX === '1' && !app.commandLine.hasSwitch('no-sandbox')) {
+    app.commandLine.appendSwitch('no-sandbox');
+  }
+}
 const runtime = resolveRuntimePaths({ isPackaged: !!app.isPackaged, projectRoot: PROJECT_ROOT,
   resourcesPath: process.resourcesPath, userDataPath: app.isPackaged ? app.getPath('userData') : null, platform: process.platform, env: process.env });
 const profilePath = runtime.profile;
@@ -44,6 +54,7 @@ let control = null;
 // challenge). arena_form / arena_write act only on that challenge's Arena page.
 let arenaBinding = null;
 let claude = null;   // ClaudeBridge (chat through the operator's own Claude Code login)
+let antigravity = null;   // AntigravityBridge (chat through the operator's own Antigravity CLI login)
 let playwright = null;   // PlaywrightBridge (API-mode arena driving via the official Playwright MCP)
 // Several chats, one Chrome: who holds the browser, who waits, and each running turn's own challenge.
 // (made on first use: nothing extra is loaded before the app is ready)
@@ -157,6 +168,25 @@ function registerBridge() {
   handle('mrgoose:claude:send', request => claude.send(request));
   handle('mrgoose:claude:cancel', ({ requestId }) => claude.cancel(requestId));
   handle('mrgoose:claude:setup', ({ kind }) => claude.openSetup(kind));
+  // Chat answered by the operator's own Google Antigravity CLI (agy) login, restricted to Mr Goose's MCP tools.
+  const { AntigravityBridge } = require('./antigravity-bridge.cjs');
+  antigravity = new AntigravityBridge({ directory: path.join(runtime.data, 'antigravity'),
+    mcpServer: () => (control ? control.management() : null),
+    boundUrl: () => arenaBinding?.arenaUrl,
+    onTurnStart: (id, turn) => chromeTurnsNow().begin(id, turn), onTurnEnd: id => chromeTurnsNow().end(id),
+    emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:antigravity:event', event); } });
+  handle('mrgoose:antigravity:status', () => antigravity.status());
+  handle('mrgoose:antigravity:models', () => antigravity.models());
+  handle('mrgoose:antigravity:send', request => antigravity.send(request));
+  handle('mrgoose:antigravity:cancel', ({ requestId }) => antigravity.cancel(requestId));
+  handle('mrgoose:antigravity:setup', ({ kind }) => antigravity.openSetup(kind));
+  handle('mrgoose:antigravity:locate', async () => {
+    const picked = await dialog.showOpenDialog(mainWindow, { title: 'Locate Antigravity CLI (agy)', properties: ['openFile'],
+      filters: process.platform === 'win32' ? [{ name: 'Antigravity CLI', extensions: ['exe', 'cmd'] }] : [] });
+    if (picked.canceled || !picked.filePaths[0]) return antigravity.status();
+    const saved = antigravity.choosePath(picked.filePaths[0]);
+    return saved.ok ? antigravity.status() : { installed: false, loggedIn: false, message: saved.message };
+  });
   // API-mode turns say when they start and end (Claude turns are known to the bridge itself)
   handle('mrgoose:chrome:begin', ({ turn, chat, label, challenge } = {}) => {
     const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
@@ -306,6 +336,7 @@ async function startControl() {
   tray.setToolTip('MrGoose — running');
   const show = () => { void showCockpit().catch(error => console.error('[mrgoose] workspace:', error.message)); };
   tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Show workspace', click: show }, { label: 'Show Arena', click: () => arenaWindow.show() }, { label: 'Hide Arena', click: () => arenaWindow.hide() }, { type: 'separator' }, { label: 'Quit MrGoose', click: () => app.quit() }]));
+  if (process.platform === 'linux') tray.on('click', show);
   tray.on('double-click', show);
   control = candidate;
 }
@@ -450,5 +481,5 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => { stopBackend(); if (process.platform !== 'darwin') app.quit(); });
 // the Arena browser is closed here and now (not "soon"): a quit does not wait for promises, and a Chrome left behind
 // keeps the profile locked for the next start
-app.on('before-quit', () => { quitting = true; claude?.stopAll(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
+app.on('before-quit', () => { quitting = true; claude?.stopAll(); antigravity?.stopAll(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
 process.on('exit', stopBackend);
