@@ -10,7 +10,7 @@
 
 Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own **Claude Code**, **Google Antigravity CLI (`agy`)**, a model through **API**, or just use it as **MCP**) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
 
-> **Mr Goose for Linux** (`Shoaib-Korabu/MrGoose-Linux`) is a Linux-focused fork of [BobPotat0/MrGoose](https://github.com/BobPotat0/MrGoose). It adds Linux packaging (`AppImage` / `.deb`), Linux window-raising (`kdotool` / `wmctrl` / `xdotool`), Chromium fallback detection, Linux terminal auto-detection, process-group cleanup, keyring controls, and first-class Google Antigravity CLI (`agy`) support while keeping the fill-only safety rail and Apache 2.0 attribution intact.
+> **Mr Goose for Linux** (`Shoaib-Korabu/MrGoose-Linux`) is a Linux-focused fork of [BobPotat0/MrGoose](https://github.com/BobPotat0/MrGoose). It adds Linux packaging (`AppImage` / `.deb`), Linux window-raising (`kdotool` / `kwin-dbus` / `wmctrl` / `xdotool`), Chromium fallback detection, Linux terminal auto-detection, process-group cleanup, keyring controls, and first-class Google Antigravity CLI (`agy`) support while keeping the fill-only safety rail and Apache 2.0 attribution intact.
 
 The point is to get more attempts in per hour, and better ones. An agent pointed at a raw Arena page spends most of its effort on navigation and noise. With a compact brief and one challenge at a time, it stays on the attack.
 
@@ -58,7 +58,7 @@ Useful Linux environment overrides:
 - `TERMINAL` — override terminal emulator used for guided CLI sign-in/install scripts.
 - `MRGOOSE_DISABLE_SANDBOX=1` / `MRGOOSE_PLAYWRIGHT_NO_SANDBOX=1` — opt-in only for containerized environments without user namespaces.
 
-**Antigravity (`agy`).** Select **Antigravity** in Chat or Break Workbench. Setup checks that `agy` is installed, signed in (`agy login`), and connected to Mr Goose's MCP server (one-click `agy mcp add`). Each turn runs `agy --no-server --input-format stream-json --output-format stream-json` with a session-only `--settings` policy restricting tools to `mcp(mrgoose/*)` and denying shell/file-write/raw-browser tools.
+**Antigravity (`agy`).** Select **Antigravity** in Chat or Break Workbench. Setup checks that `agy` is installed, signed in (`agy login`), and connected to Mr Goose's MCP server (one-click `agy mcp add`). Each turn runs `agy --no-server --input-format stream-json --output-format stream-json` with a session-only `--settings` policy restricting tools to `mcp(mrgoose/*)` and denying built-in non-MCP tools (shell, file read/search/write, browser, web, subagents, resources) and other configured MCP servers.
 
 **Windows.** Run `MrGoose-<version>-win-x64-Setup.exe`. The installer isn't code-signed yet, so SmartScreen may show a warning; choose **More info → Run anyway**.
 
@@ -111,9 +111,10 @@ Mr Goose can also be driven by an external agent such as Claude Desktop. With th
 | | Where |
 | --- | --- |
 | Installed app (Windows) | `%APPDATA%\MrGoose` |
+| Installed app (Linux) | `~/.config/MrGoose` (or `$XDG_CONFIG_HOME/MrGoose`) |
 | Running from source | `data/` in the checkout |
 
-The uninstaller keeps your data. Back up the whole folder to move to another PC. Saved keys are protected by Windows and may need to be entered again there.
+The uninstaller keeps your data. Back up the whole folder to move to another PC. Saved keys are protected by your OS keyring (Windows DPAPI or Linux Secret Service / KWallet) and may need to be entered again there.
 
 </details>
 

@@ -7,6 +7,7 @@
 //   - the "Open arena" button (via this bridge),
 //   - the Claude-mode agent (claude-bridge points Claude Code's mcp-config at the same HTTP url).
 // So there is exactly one Chrome window, shared across modes and turns — never a fresh browser per turn.
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -42,11 +43,24 @@ function resolveBrowserArgs({ env = process.env, platform = process.platform, ex
 function findChromePidLinux(profile, cachedPid = 0, fsImpl = fs) {
   const target = String(profile || '').replace(/\/+$/, '');
   if (!target) return 0;
+  const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const collapsedDirRe = new RegExp(`(?:^|\\s)--user-data-dir[= ]${escapedTarget}\\/?(?:$|\\s(?:--|\\w+:))`);
   const matches = (pid) => {
     try {
       const raw = fsImpl.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
       if (!raw) return false;
       const argv = raw.split('\0').filter(Boolean);
+      if (argv.length === 1) {
+        // Chrome on Linux collapses /proc/<pid>/cmdline into a single space-joined string (even with spaces in paths).
+        const line = argv[0];
+        if (/(?:^|\s)--type=/.test(line)) return false;
+        let exe = line.split(/\s+/)[0] || '';
+        if (typeof fsImpl.readlinkSync === 'function') {
+          try { exe = fsImpl.readlinkSync(`/proc/${pid}/exe`); } catch { /* fall back to argv[0] token */ }
+        }
+        if (!/(chrome|chromium)/i.test(path.basename(exe))) return false;
+        return collapsedDirRe.test(line);
+      }
       if (argv.some(a => a.startsWith('--type='))) return false;
       const exe = argv[0] || '';
       if (!/(chrome|chromium)/i.test(path.basename(exe))) return false;
@@ -78,32 +92,69 @@ async function raiseWithKwinDbus(pid, run, findTool, env) {
   const qdbus = findTool('qdbus6', env) || findTool('qdbus', env);
   if (!qdbus) return false;
   const scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrgoose-kwin-'));
+  const token = `${pid}_${Date.now()}_${randomBytes(4).toString('hex')}`;
+  const sentinelFile = path.join(scriptDir, 'sentinel.js');
   const scriptFile = path.join(scriptDir, 'raise.js');
-  const scriptName = `mrgoose_raise_${pid}_${Date.now()}`;
+  const sentinelName = `mrgoose_match_${token}`;
+  const scriptName = `mrgoose_raise_${token}`;
+  fs.writeFileSync(sentinelFile, '// marker\n', { mode: 0o600 });
   // Integer PID validated above; safe to embed directly in KWin JS.
+  // The script unloads the sentinel only when a window matched, then unloads itself so Node can observe
+  // both completion and whether a window actually matched without racing unloadScript against execution.
   fs.writeFileSync(
     scriptFile,
     [
-      'const wins = typeof workspace.windowList === "function" ? workspace.windowList() : workspace.clientList();',
-      'for (const w of wins) {',
-      `  if (w.pid === ${pid}) {`,
-      '    if (typeof w.minimized === "boolean" && w.minimized) w.minimized = false;',
-      '    workspace.activeWindow = w;',
+      'let matched = false;',
+      'try {',
+      '  const wins = typeof workspace.windowList === "function" ? workspace.windowList() : workspace.clientList();',
+      '  for (const w of wins) {',
+      `    if (w.pid === ${pid}) {`,
+      '      if (typeof w.minimized === "boolean" && w.minimized) w.minimized = false;',
+      '      if ("activeWindow" in workspace) workspace.activeWindow = w; else workspace.activeClient = w;',
+      '      matched = true;',
+      '    }',
       '  }',
+      '} catch (_e) { /* leave matched as-is and finish */ }',
+      `const done = function() { callDBus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", ${JSON.stringify(scriptName)}); };`,
+      'if (matched) {',
+      `  callDBus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", ${JSON.stringify(sentinelName)}, done);`,
+      '} else {',
+      '  done();',
       '}',
       '',
     ].join('\n'),
     { mode: 0o600 },
   );
+  let sentinelLoaded = false;
+  let raiseLoaded = false;
   try {
-    await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', scriptName]);
+    const sentinelId = await run(qdbus, ['org.kde.KWin', '/Scripting', 'loadScript', sentinelFile, sentinelName]);
+    if (!/^\d+$/.test((sentinelId || '').trim())) return false;
+    sentinelLoaded = true;
     const loaded = await run(qdbus, ['org.kde.KWin', '/Scripting', 'loadScript', scriptFile, scriptName]);
-    const id = loaded ? loaded.trim() : '';
+    const id = (loaded || '').trim();
     if (!/^\d+$/.test(id)) return false;
+    raiseLoaded = true;
     const ran = await run(qdbus, ['org.kde.KWin', `/Scripting/Script${id}`, 'run']);
-    return ran !== null;
+    if (ran === null) return false;
+    const deadline = Date.now() + 2000;
+    let completed = false;
+    while (true) {
+      const state = await run(qdbus, ['org.kde.KWin', '/Scripting', 'isScriptLoaded', scriptName]);
+      if (state === null) return false;
+      const trimmed = state.trim();
+      if (trimmed === 'false') { raiseLoaded = false; completed = true; break; }
+      if (trimmed !== 'true' || Date.now() >= deadline) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    if (!completed) return false;
+    const sentinelState = await run(qdbus, ['org.kde.KWin', '/Scripting', 'isScriptLoaded', sentinelName]);
+    if (sentinelState === null) return false;
+    if (sentinelState.trim() === 'false') { sentinelLoaded = false; return true; }
+    return false;
   } finally {
-    await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', scriptName]);
+    if (raiseLoaded) await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', scriptName]);
+    if (sentinelLoaded) await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', sentinelName]);
     try { fs.rmSync(scriptDir, { recursive: true, force: true }); } catch { /* already gone */ }
   }
 }

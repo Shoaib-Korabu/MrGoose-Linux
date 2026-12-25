@@ -28,12 +28,13 @@ module.exports = {
     // Files directly under Contents/ break the signature; keep the license inside Resources.
     extraResources: ['LICENSE', 'NOTICE'],
     artifactName: 'MrGoose-${version}-mac-${arch}.${ext}' },
-  linux: { target: ['AppImage', 'deb'], icon: 'electron/icon.png', category: 'Development',
+  linux: { target: ['AppImage', 'deb'], icon: 'electron/icon.png', category: 'Development;Security',
+    description: 'Gray Swan Arena red-team cockpit',
     executableName: 'mrgoose', syncDesktopName: true,
     maintainer: 'Shoaib Korabu',
     synopsis: 'Gray Swan Arena red-team cockpit for Linux',
     extraResources: ['LICENSE', 'NOTICE'],
-    desktop: { entry: { Name: 'Mr Goose', Comment: 'Gray Swan Arena red-team cockpit', Categories: 'Development;Security;' } },
+    desktop: { entry: { Name: 'Mr Goose' } },
     artifactName: 'MrGoose-${version}-linux-${arch}.${ext}' },
   deb: { depends: ['libsecret-1-0', 'libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils'] },
 };

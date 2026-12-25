@@ -4,7 +4,8 @@
 // One `agy --no-server --input-format stream-json --output-format stream-json` process per turn; later turns
 // continue the same conversation with `--conversation <id>`. Prompts travel over stdin as NDJSON so chat text
 // never appears on the command line. A session-only `--settings` file restricts permissions to Mr Goose's MCP
-// server and denies built-in shell, file-write, and raw browser tools, preserving the fill-only rail.
+// server and denies built-in non-MCP tools (shell, file read/search/write, browser, web, subagents, resources),
+// preserving the fill-only rail and preventing untrusted Arena content from reading local files.
 
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
@@ -26,16 +27,35 @@ const {
 const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/;
 const AGY_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
 const DEFAULT_MCP_CONFIG_PATH = path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
+const DEFAULT_PLUGINS_DIR = path.join(path.dirname(DEFAULT_MCP_CONFIG_PATH), 'plugins');
+const PLUGIN_MCP_FILES = ['mcp_config.json', 'mcp.json'];
+const WORKSPACE_MCP_PATHS = [
+  ['mcp_config.json'],
+  ['mcp.json'],
+  ['.gemini', 'mcp_config.json'],
+  ['.mcp.json'],
+];
 const MCP_SERVER_NAME = /^[A-Za-z0-9._-]{1,80}$/;
 
 // Session-only permission policy passed via `--settings` so Mr Goose turns use Mr Goose's MCP tools only.
+// Includes agy's canonical permission rule aliases (`command`, `read_file`, `write_file`) plus every
+// non-MCP tool from agy 1.6.4 `init.tools` (leaving `call_mcp_tool` and `finish` enabled).
 const SESSION_SETTINGS = {
   permissions: {
     allow: [`mcp(${SERVER}/*)`],
     deny: [
       'command(*)',
+      'run_command(*)',
       'send_command_input(*)',
+      'command_status(*)',
+      'manage_task(*)',
+      'read_file(*)',
+      'view_file(*)',
+      'list_dir(*)',
+      'grep_search(*)',
+      'find_by_name(*)',
       'write_file(*)',
+      'write_to_file(*)',
       'replace_file_content(*)',
       'multi_replace_file_content(*)',
       'sed_file(*)',
@@ -58,28 +78,94 @@ const SESSION_SETTINGS = {
       'browser_scroll_dom(*)',
       'browser_move_mouse(*)',
       'browser_resize_window(*)',
+      'browser_get_dom(*)',
+      'browser_get_network_request(*)',
+      'browser_list_network_requests(*)',
+      'capture_browser_console_logs(*)',
+      'capture_browser_screenshot(*)',
+      'list_browser_pages(*)',
+      'read_browser_page(*)',
+      'search_web(*)',
+      'read_url_content(*)',
+      'search_marketplace(*)',
       'run_workflow(*)',
       'invoke_subagent(*)',
       'define_subagent(*)',
+      'manage_subagents(*)',
+      'send_message(*)',
+      'manage_inbox(*)',
       'schedule(*)',
       'generate_image(*)',
+      'list_plugin_accounts(*)',
+      'list_permissions(*)',
+      'list_resources(*)',
+      'read_resource(*)',
+      'ask_question(*)',
+      'ask_permission(*)',
+      'ask_custom_permission(*)',
+      'wait(*)',
+      'wait_5_seconds(*)',
     ],
   },
 };
 
-/** Read only MCP server names and mrgoose's MRGOOSE_MCP_DIRECTORY from agy's mcp_config.json (never tokens/headers). */
-function readAgyMcpConfig(configPath = DEFAULT_MCP_CONFIG_PATH) {
+function readMcpServersFile(filePath) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    const servers = parsed && typeof parsed.mcpServers === 'object' && parsed.mcpServers ? parsed.mcpServers : {};
-    const names = Object.keys(servers);
-    const mrgooseDir = typeof servers[SERVER]?.env?.MRGOOSE_MCP_DIRECTORY === 'string'
-      ? servers[SERVER].env.MRGOOSE_MCP_DIRECTORY
-      : null;
-    return { otherServers: names.filter(name => name !== SERVER && MCP_SERVER_NAME.test(name)), mrgooseDir };
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed.mcpServers === 'object' && parsed.mcpServers ? parsed.mcpServers : {};
   } catch {
-    return { otherServers: [], mrgooseDir: null };
+    return null;
   }
+}
+
+/** Read only MCP server names and mrgoose's MRGOOSE_MCP_DIRECTORY from agy MCP configs (never tokens/headers). */
+function readAgyMcpConfig(configPath = DEFAULT_MCP_CONFIG_PATH, { pluginsDir, workspaceDir } = {}) {
+  const otherServers = new Set();
+  let mrgooseDir = null;
+  const record = (servers, prefix = null, captureMrgoose = false) => {
+    if (!servers) return;
+    for (const name of Object.keys(servers)) {
+      if (captureMrgoose && name === SERVER && !mrgooseDir && typeof servers[name]?.env?.MRGOOSE_MCP_DIRECTORY === 'string') {
+        mrgooseDir = servers[name].env.MRGOOSE_MCP_DIRECTORY;
+      }
+      if (name !== SERVER && MCP_SERVER_NAME.test(name)) otherServers.add(name);
+      if (prefix) {
+        const namespaced = `${prefix}_${name}`;
+        if (namespaced !== SERVER && MCP_SERVER_NAME.test(namespaced)) otherServers.add(namespaced);
+      }
+    }
+  };
+
+  record(readMcpServersFile(configPath), null, true);
+
+  const resolvedPluginsDir = pluginsDir !== undefined
+    ? pluginsDir
+    : (configPath === DEFAULT_MCP_CONFIG_PATH ? DEFAULT_PLUGINS_DIR : null);
+  if (resolvedPluginsDir) {
+    let entries = [];
+    try { entries = fs.readdirSync(resolvedPluginsDir, { withFileTypes: true }); } catch { entries = []; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const pluginRoot = path.join(resolvedPluginsDir, entry.name);
+      let pluginName = entry.name;
+      try {
+        const manifest = JSON.parse(fs.readFileSync(path.join(pluginRoot, 'plugin.json'), 'utf8'));
+        if (typeof manifest?.name === 'string' && manifest.name.trim()) pluginName = manifest.name.trim();
+        if (manifest?.mcpServers && typeof manifest.mcpServers === 'object') record(manifest.mcpServers, pluginName);
+      } catch { /* no plugin.json or unreadable */ }
+      for (const file of PLUGIN_MCP_FILES) {
+        record(readMcpServersFile(path.join(pluginRoot, file)), pluginName);
+      }
+    }
+  }
+
+  if (workspaceDir) {
+    for (const parts of WORKSPACE_MCP_PATHS) {
+      record(readMcpServersFile(path.join(workspaceDir, ...parts)), null, true);
+    }
+  }
+
+  return { otherServers: [...otherServers], mrgooseDir };
 }
 
 /** Build per-turn `--settings` denying built-in dangerous tools and every configured MCP server other than mrgoose. */
@@ -270,8 +356,9 @@ class AntigravityBridge {
     platform = process.platform,
     env = process.env,
     mcpConfigPath = DEFAULT_MCP_CONFIG_PATH,
+    pluginsDir = mcpConfigPath === DEFAULT_MCP_CONFIG_PATH ? DEFAULT_PLUGINS_DIR : null,
   }) {
-    Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform, env, mcpConfigPath });
+    Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform, env, mcpConfigPath, pluginsDir });
     this.find = find ?? (() => (env.MRGOOSE_AGY_PATH ? findAntigravity({ env, platform }) : this.chosenPath() || findAntigravity({ env, platform })));
     this.running = new Map();
   }
@@ -279,14 +366,17 @@ class AntigravityBridge {
   chosenPath() {
     try {
       const file = JSON.parse(fs.readFileSync(path.join(this.directory, 'settings.json'), 'utf8')).path;
-      return typeof file === 'string' && fs.statSync(file).isFile() ? file : null;
+      return typeof file === 'string' && isExecutableFile(file, this.platform) ? file : null;
     } catch { return null; }
   }
 
   choosePath(file) {
     if (typeof file !== 'string' || !path.isAbsolute(file) || !/^(agy|antigravity)(\.exe|\.cmd)?$/i.test(path.basename(file)))
       return { ok: false, message: this.platform === 'win32' ? 'Pick the Antigravity CLI program (agy.exe).' : 'Pick the Antigravity CLI program (agy).' };
-    try { if (!fs.statSync(file).isFile()) throw new Error(); } catch { return { ok: false, message: 'That file does not exist.' }; }
+    let stat;
+    try { stat = fs.statSync(file); } catch { return { ok: false, message: 'That file does not exist.' }; }
+    if (!stat.isFile()) return { ok: false, message: 'That file does not exist.' };
+    if (!isExecutableFile(file, this.platform)) return { ok: false, message: 'That file is not executable.' };
     fs.mkdirSync(this.directory, { recursive: true });
     fs.writeFileSync(path.join(this.directory, 'settings.json'), JSON.stringify({ path: file }, null, 2));
     return { ok: true };
@@ -337,7 +427,7 @@ class AntigravityBridge {
     const mcp = parseMcpStatus(mcpCheck.stdout);
     const server = this.mcpServer?.();
     const expectedDir = server?.env?.MRGOOSE_MCP_DIRECTORY;
-    const configured = readAgyMcpConfig(this.mcpConfigPath);
+    const configured = readAgyMcpConfig(this.mcpConfigPath, { pluginsDir: this.pluginsDir, workspaceDir: this.directory });
     const mcpMismatch = Boolean(
       mcp.configured && mcp.enabled && expectedDir && configured.mrgooseDir
       && path.resolve(configured.mrgooseDir) !== path.resolve(expectedDir),
@@ -394,7 +484,7 @@ class AntigravityBridge {
     const server = this.mcpServer?.();
     if (!server) return fail('MCP_UNAVAILABLE', 'The Mr Goose MCP server is not running yet.');
 
-    const mcpCfg = readAgyMcpConfig(this.mcpConfigPath);
+    const mcpCfg = readAgyMcpConfig(this.mcpConfigPath, { pluginsDir: this.pluginsDir, workspaceDir: this.directory });
     const expectedDir = server.env?.MRGOOSE_MCP_DIRECTORY;
     if (expectedDir && mcpCfg.mrgooseDir && path.resolve(mcpCfg.mrgooseDir) !== path.resolve(expectedDir)) {
       return fail('MCP_MISMATCH', 'Mr Goose MCP in agy points at a different install. Click Connect MCP to reconnect it to this one.');
