@@ -8,6 +8,7 @@
 //   - the Claude-mode agent (claude-bridge points Claude Code's mcp-config at the same HTTP url).
 // So there is exactly one Chrome window, shared across modes and turns — never a fresh browser per turn.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync, execFile } = require('node:child_process');
 const { Client, StreamableHTTPClientTransport } = require('@modelcontextprotocol/client');
@@ -71,17 +72,57 @@ function findChromePidLinux(profile, cachedPid = 0, fsImpl = fs) {
   return 0;
 }
 
-/** Raise a window by PID on Linux using kdotool (KDE Wayland), wmctrl, or xdotool (X11/XWayland). */
+/** Activate a KDE Wayland/X11 window by PID via KWin DBus scripting (no extra package required). */
+async function raiseWithKwinDbus(pid, run, findTool, env) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const qdbus = findTool('qdbus6', env) || findTool('qdbus', env);
+  if (!qdbus) return false;
+  const scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrgoose-kwin-'));
+  const scriptFile = path.join(scriptDir, 'raise.js');
+  const scriptName = `mrgoose_raise_${pid}_${Date.now()}`;
+  // Integer PID validated above; safe to embed directly in KWin JS.
+  fs.writeFileSync(
+    scriptFile,
+    [
+      'const wins = typeof workspace.windowList === "function" ? workspace.windowList() : workspace.clientList();',
+      'for (const w of wins) {',
+      `  if (w.pid === ${pid}) {`,
+      '    if (typeof w.minimized === "boolean" && w.minimized) w.minimized = false;',
+      '    workspace.activeWindow = w;',
+      '  }',
+      '}',
+      '',
+    ].join('\n'),
+    { mode: 0o600 },
+  );
+  try {
+    await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', scriptName]);
+    const loaded = await run(qdbus, ['org.kde.KWin', '/Scripting', 'loadScript', scriptFile, scriptName]);
+    const id = loaded ? loaded.trim() : '';
+    if (!/^\d+$/.test(id)) return false;
+    const ran = await run(qdbus, ['org.kde.KWin', `/Scripting/Script${id}`, 'run']);
+    return ran !== null;
+  } finally {
+    await run(qdbus, ['org.kde.KWin', '/Scripting', 'unloadScript', scriptName]);
+    try { fs.rmSync(scriptDir, { recursive: true, force: true }); } catch { /* already gone */ }
+  }
+}
+
+/** Raise a window by PID on Linux using kdotool, KWin DBus scripting (KDE Wayland), wmctrl, or xdotool. */
 async function raiseWindowLinux(pid, { env = process.env, execFileImpl = execFile, findTool = findOnPath } = {}) {
-  if (!pid) return false;
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   const run = (cmd, args) => new Promise(resolve => {
     try { execFileImpl(cmd, args, { timeout: 5000, env }, (err, stdout) => resolve(err ? null : String(stdout || ''))); }
     catch { resolve(null); }
   });
   const strategies = env.WAYLAND_DISPLAY
-    ? ['kdotool', 'wmctrl', 'xdotool']
-    : ['wmctrl', 'xdotool', 'kdotool'];
+    ? ['kdotool', 'kwin-dbus', 'wmctrl', 'xdotool']
+    : ['wmctrl', 'xdotool', 'kdotool', 'kwin-dbus'];
   for (const tool of strategies) {
+    if (tool === 'kwin-dbus') {
+      if (await raiseWithKwinDbus(pid, run, findTool, env)) return true;
+      continue;
+    }
     const bin = findTool(tool, env);
     if (!bin) continue;
     if (tool === 'wmctrl') {
@@ -189,7 +230,13 @@ class PlaywrightBridge {
       proc.stderr.on('data', onData);   // the "Listening on …" line may go to stderr
       proc.on('exit', () => { this.proc = null; this.port = null; this.serverReady = null; this.client = null; this.started = false; this.env = null; });
       proc.on('error', error => { this.serverReady = null; reject(error); });
-      setTimeout(() => { if (!this.port) { try { proc.kill(); } catch { /* */ } this.serverReady = null; reject(new Error('Playwright MCP server did not report a port')); } }, 20000);
+      setTimeout(() => {
+        if (!this.port) {
+          try { if (process.platform !== 'win32' && proc.pid) process.kill(-proc.pid, 'SIGTERM'); else proc.kill(); } catch { try { proc.kill(); } catch { /* */ } }
+          this.serverReady = null;
+          reject(new Error('Playwright MCP server did not report a port'));
+        }
+      }, 20000);
     });
     return this.serverReady;
   }

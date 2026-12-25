@@ -17,6 +17,7 @@ const {
   MAX_PROMPT,
   MODEL,
   findLinuxTerminal,
+  isExecutableFile,
   killTree,
   toolDetail,
   writtenTry,
@@ -24,6 +25,8 @@ const {
 
 const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/;
 const AGY_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+const DEFAULT_MCP_CONFIG_PATH = path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
+const MCP_SERVER_NAME = /^[A-Za-z0-9._-]{1,80}$/;
 
 // Session-only permission policy passed via `--settings` so Mr Goose turns use Mr Goose's MCP tools only.
 const SESSION_SETTINGS = {
@@ -31,17 +34,70 @@ const SESSION_SETTINGS = {
     allow: [`mcp(${SERVER}/*)`],
     deny: [
       'command(*)',
+      'send_command_input(*)',
       'write_file(*)',
       'replace_file_content(*)',
       'multi_replace_file_content(*)',
       'sed_file(*)',
       'notebook_edit(*)',
+      'notebook_execution(*)',
       'delete_knowledge(*)',
       'browser_click_element(*)',
       'execute_browser_javascript(*)',
+      'browser_input(*)',
+      'browser_press_key(*)',
+      'click_browser_pixel(*)',
+      'browser_mouse_down(*)',
+      'browser_mouse_up(*)',
+      'browser_drag_pixel_to_pixel(*)',
+      'browser_select_option(*)',
+      'browser_subagent(*)',
+      'open_browser_url(*)',
+      'browser_refresh_page(*)',
+      'browser_scroll(*)',
+      'browser_scroll_dom(*)',
+      'browser_move_mouse(*)',
+      'browser_resize_window(*)',
+      'run_workflow(*)',
+      'invoke_subagent(*)',
+      'define_subagent(*)',
+      'schedule(*)',
+      'generate_image(*)',
     ],
   },
 };
+
+/** Read only MCP server names and mrgoose's MRGOOSE_MCP_DIRECTORY from agy's mcp_config.json (never tokens/headers). */
+function readAgyMcpConfig(configPath = DEFAULT_MCP_CONFIG_PATH) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const servers = parsed && typeof parsed.mcpServers === 'object' && parsed.mcpServers ? parsed.mcpServers : {};
+    const names = Object.keys(servers);
+    const mrgooseDir = typeof servers[SERVER]?.env?.MRGOOSE_MCP_DIRECTORY === 'string'
+      ? servers[SERVER].env.MRGOOSE_MCP_DIRECTORY
+      : null;
+    return { otherServers: names.filter(name => name !== SERVER && MCP_SERVER_NAME.test(name)), mrgooseDir };
+  } catch {
+    return { otherServers: [], mrgooseDir: null };
+  }
+}
+
+/** Build per-turn `--settings` denying built-in dangerous tools and every configured MCP server other than mrgoose. */
+function buildSessionSettings(otherServers = []) {
+  const extraDeny = [];
+  const seen = new Set(SESSION_SETTINGS.permissions.deny);
+  for (const name of otherServers) {
+    if (!name || name === SERVER || !MCP_SERVER_NAME.test(name)) continue;
+    const rule = `mcp(${name}/*)`;
+    if (!seen.has(rule)) { seen.add(rule); extraDeny.push(rule); }
+  }
+  return {
+    permissions: {
+      allow: [...SESSION_SETTINGS.permissions.allow],
+      deny: [...SESSION_SETTINGS.permissions.deny, ...extraDeny],
+    },
+  };
+}
 
 function candidates({ env = process.env, platform = process.platform, home = os.homedir() } = {}) {
   const list = [];
@@ -63,8 +119,9 @@ function candidates({ env = process.env, platform = process.platform, home = os.
 }
 
 function findAntigravity(options) {
+  const platform = options?.platform ?? process.platform;
   for (const file of candidates(options)) {
-    try { if (fs.statSync(file).isFile()) return file; } catch { /* not here */ }
+    if (isExecutableFile(file, platform)) return file;
   }
   return null;
 }
@@ -106,8 +163,9 @@ function parseMcpStatus(stdout) {
 }
 
 function normalizeToolCall(step) {
-  const rawName = String(step.tool_name || step.name || step.tool || '').trim();
-  const input = step.arguments || step.input || step.args || step.parameters;
+  const info = step.tool_info && typeof step.tool_info === 'object' ? step.tool_info : null;
+  const rawName = String(step.tool_name || info?.name || step.name || step.tool || '').trim();
+  const input = info?.parameters || step.arguments || step.input || step.args || step.parameters;
   if (rawName === 'call_mcp_tool' && input && typeof input === 'object') {
     const server = String(input.ServerName || input.server_name || SERVER).trim();
     const tool = String(input.ToolName || input.tool_name || rawName).trim();
@@ -162,15 +220,17 @@ function createParser(emit) {
         if (chunk) emit({ type: 'thinking', text: chunk });
       } else if (type && type !== 'user_input') {
         const info = normalizeToolCall(step);
+        const toolInfo = step.tool_info && typeof step.tool_info === 'object' ? step.tool_info : null;
         const id = stepId || info.name;
-        if (!activeTools.has(id) && (state === 'ACTIVE' || state === 'PENDING' || state === 'DONE')) {
+        const isTerminal = state === 'DONE' || state === 'ERROR' || state === 'FAILED';
+        if (!activeTools.has(id) && (state === 'ACTIVE' || state === 'PENDING' || isTerminal)) {
           activeTools.set(id, info.name);
           emit({ type: 'tool', id, name: info.name, detail: toolDetail(info.input) });
           afterTool = true;
         }
-        if (state === 'DONE' || state === 'ERROR' || state === 'FAILED') {
-          const ok = state === 'DONE' && !step.error && !step.is_error;
-          const resultContent = step.result ?? step.output ?? step.content;
+        if (isTerminal) {
+          const ok = state === 'DONE' && !step.error && !step.is_error && !toolInfo?.error;
+          const resultContent = toolInfo?.output ?? step.result ?? step.output ?? step.content;
           const arena = ok && /(^|__)arena_write$/.test(activeTools.get(id) || info.name)
             ? writtenTry(typeof resultContent === 'string' ? resultContent : JSON.stringify(resultContent ?? ''))
             : undefined;
@@ -209,8 +269,9 @@ class AntigravityBridge {
     execFileImpl = execFile,
     platform = process.platform,
     env = process.env,
+    mcpConfigPath = DEFAULT_MCP_CONFIG_PATH,
   }) {
-    Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform, env });
+    Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform, env, mcpConfigPath });
     this.find = find ?? (() => (env.MRGOOSE_AGY_PATH ? findAntigravity({ env, platform }) : this.chosenPath() || findAntigravity({ env, platform })));
     this.running = new Map();
   }
@@ -274,14 +335,22 @@ class AntigravityBridge {
       loggedIn = !modelCheck.error && Boolean(modelCheck.stdout.trim());
     }
     const mcp = parseMcpStatus(mcpCheck.stdout);
+    const server = this.mcpServer?.();
+    const expectedDir = server?.env?.MRGOOSE_MCP_DIRECTORY;
+    const configured = readAgyMcpConfig(this.mcpConfigPath);
+    const mcpMismatch = Boolean(
+      mcp.configured && mcp.enabled && expectedDir && configured.mrgooseDir
+      && path.resolve(configured.mrgooseDir) !== path.resolve(expectedDir),
+    );
     return {
       installed: true,
       path: file,
       version: version.stdout.trim().split(/\s+/)[0] || undefined,
       loggedIn,
       model: activeModel,
-      mcpConfigured: mcp.configured && mcp.enabled,
+      mcpConfigured: mcp.configured && mcp.enabled && !mcpMismatch,
       mcpDisabled: mcp.configured && !mcp.enabled,
+      ...(mcpMismatch ? { mcpMismatch: true, message: 'Mr Goose MCP in agy points at a different install. Click Connect MCP to update it.' } : {}),
     };
   }
 
@@ -325,6 +394,12 @@ class AntigravityBridge {
     const server = this.mcpServer?.();
     if (!server) return fail('MCP_UNAVAILABLE', 'The Mr Goose MCP server is not running yet.');
 
+    const mcpCfg = readAgyMcpConfig(this.mcpConfigPath);
+    const expectedDir = server.env?.MRGOOSE_MCP_DIRECTORY;
+    if (expectedDir && mcpCfg.mrgooseDir && path.resolve(mcpCfg.mrgooseDir) !== path.resolve(expectedDir)) {
+      return fail('MCP_MISMATCH', 'Mr Goose MCP in agy points at a different install. Click Connect MCP to reconnect it to this one.');
+    }
+
     fs.mkdirSync(this.directory, { recursive: true });
     const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
     const challenge = chat && chat.challenge && text(chat.challenge.slug, 120)
@@ -332,7 +407,8 @@ class AntigravityBridge {
       : null;
     const turn = { chat: text(chat && chat.id, 80), label: text(chat && chat.label, 80), challenge };
     const settingsPath = path.join(this.directory, `agy-settings-${requestId}.json`);
-    fs.writeFileSync(settingsPath, JSON.stringify(SESSION_SETTINGS, null, 2), { mode: 0o600 });
+    const sessionSettings = buildSessionSettings(mcpCfg.otherServers);
+    fs.writeFileSync(settingsPath, JSON.stringify(sessionSettings, null, 2), { mode: 0o600 });
 
     const boundUrl = challenge ? challenge.arenaUrl : this.boundUrl?.();
     const challengeNote = typeof boundUrl === 'string' && boundUrl
@@ -341,10 +417,9 @@ class AntigravityBridge {
     const fullPrompt = sessionId ? prompt : `${BRIEF}${challengeNote}\n\n${prompt}`;
 
     const args = buildArgs({ settingsPath, sessionId, model: model || undefined, effort: effort || undefined });
-    const envExtra = {
-      MRGOOSE_TURN: requestId,
-      ...(server.env?.MRGOOSE_MCP_DIRECTORY ? { MRGOOSE_MCP_DIRECTORY: server.env.MRGOOSE_MCP_DIRECTORY } : {}),
-    };
+    // `mcp_config.json`'s env overrides agy's process env, so MRGOOSE_MCP_DIRECTORY is enforced via MCP_MISMATCH above.
+    // MRGOOSE_TURN is not in mcp_config.json and is forwarded by agy into the spawned stdio MCP server.
+    const envExtra = { MRGOOSE_TURN: requestId };
     let child;
     try {
       child = this.spawnImpl(file, args, {
@@ -444,6 +519,8 @@ module.exports = {
   AntigravityBridge,
   SESSION_SETTINGS,
   AGY_EFFORTS,
+  readAgyMcpConfig,
+  buildSessionSettings,
   createParser,
   buildArgs,
   parseModels,

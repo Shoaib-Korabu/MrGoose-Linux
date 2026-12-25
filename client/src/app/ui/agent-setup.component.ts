@@ -64,6 +64,7 @@ import { AntigravityStatus, ClaudeStatus } from '../models';
           <li [class.done]="agyStatus()?.installed">
             <span class="as-tick">{{ agyStatus()?.installed ? '✓' : '1' }}</span>
             <span class="as-what">@if (agyStatus()?.installed) { Antigravity CLI {{ agyStatus()?.version }} is installed } @else { Install Antigravity CLI (agy) }</span>
+            @if (!agyStatus()?.installed) { <button class="link" type="button" (click)="locateAgy()">Locate agy</button> }
           </li>
           <li [class.done]="agyStatus()?.loggedIn">
             <span class="as-tick">{{ agyStatus()?.loggedIn ? '✓' : '2' }}</span>
@@ -72,7 +73,7 @@ import { AntigravityStatus, ClaudeStatus } from '../models';
           </li>
           <li [class.done]="agyStatus()?.mcpConfigured">
             <span class="as-tick">{{ agyStatus()?.mcpConfigured ? '✓' : '3' }}</span>
-            <span class="as-what">@if (agyStatus()?.mcpConfigured) { Mr Goose MCP connected } @else if (agyStatus()?.mcpDisabled) { Enable Mr Goose MCP in agy } @else { Connect Mr Goose MCP server }</span>
+            <span class="as-what">@if (agyStatus()?.mcpConfigured) { Mr Goose MCP connected } @else if (agyStatus()?.mcpDisabled) { Enable Mr Goose MCP in agy } @else if (agyStatus()?.mcpMismatch) { Reconnect Mr Goose MCP to this install } @else { Connect Mr Goose MCP server }</span>
             @if (!agyStatus()?.mcpConfigured) { <button class="btn" [class.primary]="agyStatus()?.installed && agyStatus()?.loggedIn" type="button" (click)="setupAgy('mcp')" [disabled]="!agyStatus()?.installed || agyBusy()">Connect MCP</button> }
           </li>
         </ul>
@@ -178,6 +179,11 @@ export class AgentSetupComponent {
     // the terminal runs async; re-check shortly after
     setTimeout(() => this.refresh(), 1500);
     this.changed.emit();
+  }
+
+  async locateAgy() {
+    try { this.agyStatus.set(await window.mrgoose!.antigravity!.locate()); this.changed.emit(); }
+    catch { this.toast.err('Could not open the file picker.'); }
   }
 
   async setupAgy(kind: 'signin' | 'mcp') {

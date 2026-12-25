@@ -332,7 +332,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                 </li>
                 <li [class.done]="agyStatus()?.mcpConfigured">
                   <span class="tick" aria-hidden="true">{{ agyStatus()?.mcpConfigured ? '✓' : '3' }}</span>
-                  <span class="what">@if (agyStatus()?.mcpDisabled) { Enable Mr Goose MCP in agy } @else { Connect Mr Goose MCP server }</span>
+                  <span class="what">@if (agyStatus()?.mcpDisabled) { Enable Mr Goose MCP in agy } @else if (agyStatus()?.mcpMismatch) { Reconnect Mr Goose MCP to this install } @else { Connect Mr Goose MCP server }</span>
                   @if (!agyStatus()?.mcpConfigured) { <button class="btn" [class.primary]="agyStatus()?.installed && agyStatus()?.loggedIn" type="button" (click)="setupAgy('mcp')" [disabled]="!agyStatus()?.installed || agyBusy()">Connect MCP</button> }
                 </li>
               </ol>

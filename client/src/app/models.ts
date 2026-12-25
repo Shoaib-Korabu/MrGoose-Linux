@@ -182,7 +182,7 @@ export interface ChromeState { holder: ChromeParty | null; waiting: ChromeParty[
 export interface WrittenTry { tab?: string; slot?: string; tryId?: number; code?: string; title?: string; }
 /** Claude Code bridge (Electron main ⇄ chat). */
 export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; }
-export interface AntigravityStatus { installed: boolean; loggedIn?: boolean; path?: string; version?: string; model?: string; mcpConfigured?: boolean; mcpDisabled?: boolean; message?: string; }
+export interface AntigravityStatus { installed: boolean; loggedIn?: boolean; path?: string; version?: string; model?: string; mcpConfigured?: boolean; mcpDisabled?: boolean; mcpMismatch?: boolean; message?: string; }
 export interface AntigravityModel { id: string; label: string; }
 export interface ClaudeSendRequest { requestId: string; prompt: string; /** the chat this turn belongs to and its challenge (several chats can run at once) */ chat?: { id: string; label: string; challenge: ChatChallenge | null }; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }
 export type ClaudeEvent =

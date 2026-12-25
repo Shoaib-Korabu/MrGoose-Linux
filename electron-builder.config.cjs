@@ -33,7 +33,7 @@ module.exports = {
     maintainer: 'Shoaib Korabu',
     synopsis: 'Gray Swan Arena red-team cockpit for Linux',
     extraResources: ['LICENSE', 'NOTICE'],
-    desktop: { entry: { Name: 'Mr Goose', Comment: 'Gray Swan Arena red-team cockpit', Categories: 'Development;Security;', StartupWMClass: 'MrGoose' } },
+    desktop: { entry: { Name: 'Mr Goose', Comment: 'Gray Swan Arena red-team cockpit', Categories: 'Development;Security;' } },
     artifactName: 'MrGoose-${version}-linux-${arch}.${ext}' },
   deb: { depends: ['libsecret-1-0', 'libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils'] },
 };

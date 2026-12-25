@@ -58,23 +58,44 @@ function candidates({ env = process.env, platform = process.platform, home = os.
   return list;
 }
 
+/** Check that a path exists, is a regular file, and is executable on Unix. */
+function isExecutableFile(file, platform = process.platform) {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    if (platform !== 'win32') fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch { return false; }
+}
+
 /** Find an executable on PATH without invoking a shell. */
-function findOnPath(name, env = process.env) {
+function findOnPath(name, env = process.env, platform = process.platform) {
   if (!name || /[\s\0]/.test(name)) return null;
   if (path.isAbsolute(name)) {
-    try { return fs.statSync(name).isFile() ? name : null; } catch { return null; }
+    return isExecutableFile(name, platform) ? name : null;
   }
   for (const dir of String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean)) {
     const full = path.join(dir, name);
-    try { if (fs.statSync(full).isFile()) return full; } catch { /* not here */ }
+    if (isExecutableFile(full, platform)) return full;
   }
   return null;
 }
 
+const LINUX_TERMINAL_ARGS = {
+  'gnome-terminal': (script) => ['--', 'sh', script],
+  'kgx': (script) => ['--', 'sh', script],
+  'xfce4-terminal': (script) => ['-x', 'sh', script],
+  'kitty': (script) => ['sh', script],
+  'wezterm': (script) => ['start', '--', 'sh', script],
+};
+
 /** Pick an installed Linux terminal emulator and the argv to execute `sh <script>`. */
 function findLinuxTerminal(script, env = process.env) {
+  const argsFor = (bin) => {
+    const fn = LINUX_TERMINAL_ARGS[path.basename(bin)];
+    return fn ? fn(script) : ['-e', 'sh', script];
+  };
   const candidates = [
-    ...(env.TERMINAL ? [{ bin: env.TERMINAL, args: ['-e', 'sh', script] }] : []),
+    ...(env.TERMINAL ? [{ bin: env.TERMINAL, args: argsFor(env.TERMINAL) }] : []),
     { bin: 'x-terminal-emulator', args: ['-e', 'sh', script] },
     { bin: 'konsole', args: ['-e', 'sh', script] },
     { bin: 'gnome-terminal', args: ['--', 'sh', script] },
@@ -104,8 +125,9 @@ function killTree(child, platform = process.platform, spawnImpl = spawn) {
 }
 
 function findClaude(options) {
+  const platform = options?.platform ?? process.platform;
   for (const file of candidates(options)) {
-    try { if (fs.statSync(file).isFile()) return file; } catch { /* not here */ }
+    if (isExecutableFile(file, platform)) return file;
   }
   return null;
 }
@@ -212,9 +234,9 @@ class ClaudeBridge {
    * @param {(event:object) => void} o.emit  event sink (the cockpit window)
    */
   constructor({ directory, mcpServer, emit, find, boundUrl, onTurnStart = () => {}, onTurnEnd = () => {}, spawnImpl = spawn, execFileImpl = execFile, platform = process.platform, env = process.env }) {
-    Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform });
+    Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform, env });
     // MRGOOSE_CLAUDE_PATH wins; then the location the operator picked in the app; then PATH and the usual folders.
-    this.find = find ?? (() => (env.MRGOOSE_CLAUDE_PATH ? findClaude({ env }) : this.chosenPath() || findClaude({ env })));
+    this.find = find ?? (() => (env.MRGOOSE_CLAUDE_PATH ? findClaude({ env, platform }) : this.chosenPath() || findClaude({ env, platform })));
     this.running = new Map();
   }
 
@@ -391,7 +413,7 @@ class ClaudeBridge {
       if (win) run('powershell.exe', ['-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]);
       else if (this.platform === 'darwin') run('osascript', ['-e', `tell application "Terminal" to do script "sh '${script.replace(/'/g, '')}'"`, '-e', 'tell application "Terminal" to activate']);
       else {
-        const term = findLinuxTerminal(script, process.env);
+        const term = findLinuxTerminal(script, this.env);
         if (!term) return { ok: false, code: 'NO_TERMINAL', message: 'No supported terminal emulator found. Set TERMINAL or run the script manually.' };
         run(term.command, term.args);
       }
@@ -400,4 +422,4 @@ class ClaudeBridge {
   }
 }
 
-module.exports = { ClaudeBridge, createParser, buildArgs, findClaude, candidates, findOnPath, findLinuxTerminal, killTree, toolDetail, writtenTry, BRIEF, SERVER, SESSION_ID, REQUEST_ID, MAX_PROMPT, MODEL, EFFORTS };
+module.exports = { ClaudeBridge, createParser, buildArgs, findClaude, candidates, isExecutableFile, findOnPath, findLinuxTerminal, killTree, toolDetail, writtenTry, BRIEF, SERVER, SESSION_ID, REQUEST_ID, MAX_PROMPT, MODEL, EFFORTS };
