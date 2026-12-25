@@ -33,10 +33,15 @@ contextBridge.exposeInMainWorld('mrgoose', {
   antigravity: {
     status: () => ipcRenderer.invoke('mrgoose:antigravity:status'),
     models: () => ipcRenderer.invoke('mrgoose:antigravity:models'),
+    usage: () => ipcRenderer.invoke('mrgoose:antigravity:usage'),
     send: (request) => ipcRenderer.invoke('mrgoose:antigravity:send', request),
     cancel: (requestId) => ipcRenderer.invoke('mrgoose:antigravity:cancel', { requestId }),
     locate: () => ipcRenderer.invoke('mrgoose:antigravity:locate'),
     setup: (kind) => ipcRenderer.invoke('mrgoose:antigravity:setup', { kind }),
+    signout: () => ipcRenderer.invoke('mrgoose:antigravity:signout'),
+    loginNoBrowser: () => ipcRenderer.invoke('mrgoose:antigravity:loginNoBrowser'),
+    submitCode: (code) => ipcRenderer.invoke('mrgoose:antigravity:submitCode', { code }),
+    cancelLogin: () => ipcRenderer.invoke('mrgoose:antigravity:cancelLogin'),
     onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:antigravity:event', listener); return () => ipcRenderer.removeListener('mrgoose:antigravity:event', listener); },
   },
   // "Delete X?" cards: an agent's tool that removes data waits for the operator's answer

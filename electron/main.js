@@ -14,6 +14,13 @@ if (process.platform === 'linux') {
   const passwordStore = String(process.env.MRGOOSE_PASSWORD_STORE || '').trim();
   if (['basic', 'gnome-libsecret', 'kwallet', 'kwallet5', 'kwallet6', 'detect'].includes(passwordStore) && !app.commandLine.hasSwitch('password-store')) {
     app.commandLine.appendSwitch('password-store', passwordStore);
+  } else if (!passwordStore && !app.commandLine.hasSwitch('password-store')) {
+    const { detectLinuxPasswordStore } = require('./linux-env.cjs');
+    const detectedStore = detectLinuxPasswordStore({ env: process.env });
+    if (detectedStore) {
+      app.commandLine.appendSwitch('password-store', detectedStore);
+      console.log(`[mrgoose] linux keyring: auto-selected --password-store=${detectedStore}`);
+    }
   }
   if (process.env.MRGOOSE_DISABLE_SANDBOX === '1' && !app.commandLine.hasSwitch('no-sandbox')) {
     app.commandLine.appendSwitch('no-sandbox');
@@ -177,9 +184,14 @@ function registerBridge() {
     emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:antigravity:event', event); } });
   handle('mrgoose:antigravity:status', () => antigravity.status());
   handle('mrgoose:antigravity:models', () => antigravity.models());
+  handle('mrgoose:antigravity:usage', () => antigravity.usage());
   handle('mrgoose:antigravity:send', request => antigravity.send(request));
   handle('mrgoose:antigravity:cancel', ({ requestId }) => antigravity.cancel(requestId));
   handle('mrgoose:antigravity:setup', ({ kind }) => antigravity.openSetup(kind));
+  handle('mrgoose:antigravity:signout', () => antigravity.signout());
+  handle('mrgoose:antigravity:loginNoBrowser', () => antigravity.startNoBrowserLogin());
+  handle('mrgoose:antigravity:submitCode', ({ code }) => antigravity.submitLoginCode(code));
+  handle('mrgoose:antigravity:cancelLogin', () => antigravity.cancelNoBrowserLogin());
   handle('mrgoose:antigravity:locate', async () => {
     const picked = await dialog.showOpenDialog(mainWindow, { title: 'Locate Antigravity CLI (agy)', properties: ['openFile'],
       filters: process.platform === 'win32' ? [{ name: 'Antigravity CLI', extensions: ['exe', 'cmd'] }] : [] });
