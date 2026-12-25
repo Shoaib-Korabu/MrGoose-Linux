@@ -1,4 +1,5 @@
 const path = require('node:path');
+const { shouldUseNativeTitlebar } = require('./linux-env.cjs');
 
 // The Arena browser: Mr Goose's own browser window. Tabs live in the title bar, a toolbar sits under them,
 // and the active tab's page fills the rest. With no tab (or after "+") it shows a home page instead.
@@ -60,11 +61,14 @@ function createArenaWindow({ BrowserWindow, ipcMain, browser, isQuitting, home =
     hide() { window?.hide(); },
     async create() {
       const mac = process.platform === 'darwin';
+      const nativeTitlebar = shouldUseNativeTitlebar({ platform: process.platform, env: process.env });
       window = new BrowserWindow({ width: 1280, height: 900, minWidth: 640, minHeight: 480, show: false,
         title: 'Mr Goose Arena', backgroundColor: '#0b0b0d', autoHideMenuBar: true,
-        // Tabs live in the title bar; the OS draws its window controls over our dark strip.
-        titleBarStyle: 'hidden',
-        ...(mac ? { trafficLightPosition: { x: 14, y: 13 } } : { titleBarOverlay: { color: '#0b0b0d', symbolColor: '#a1a4ab', height: STRIP } }),
+        // Tabs live in the title bar unless native decorations are requested on Linux.
+        ...(!nativeTitlebar ? {
+          titleBarStyle: 'hidden',
+          ...(mac ? { trafficLightPosition: { x: 14, y: 13 } } : { titleBarOverlay: { color: '#0b0b0d', symbolColor: '#a1a4ab', height: STRIP } }),
+        } : {}),
         icon: path.join(directory, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
         webPreferences: { preload: path.join(directory, 'arena-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

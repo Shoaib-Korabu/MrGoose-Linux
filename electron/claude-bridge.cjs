@@ -240,11 +240,11 @@ class ClaudeBridge {
     this.running = new Map();
   }
 
-  /** Location saved with "Locate Claude Code…", if it still points at a file. */
+  /** Location saved with "Locate Claude Code…", if it still points at an executable file. */
   chosenPath() {
     try {
       const file = JSON.parse(fs.readFileSync(path.join(this.directory, 'settings.json'), 'utf8')).path;
-      return typeof file === 'string' && fs.statSync(file).isFile() ? file : null;
+      return typeof file === 'string' && isExecutableFile(file, this.platform) ? file : null;
     } catch { return null; }
   }
 
@@ -252,7 +252,10 @@ class ClaudeBridge {
   choosePath(file) {
     if (typeof file !== 'string' || !path.isAbsolute(file) || !/^claude(\.exe|\.cmd)?$/i.test(path.basename(file)))
       return { ok: false, message: this.platform === 'win32' ? 'Pick the Claude Code program (claude.exe).' : 'Pick the Claude Code program (claude).' };
-    try { if (!fs.statSync(file).isFile()) throw new Error(); } catch { return { ok: false, message: 'That file does not exist.' }; }
+    let stat;
+    try { stat = fs.statSync(file); } catch { return { ok: false, message: 'That file does not exist.' }; }
+    if (!stat.isFile()) return { ok: false, message: 'That file does not exist.' };
+    if (!isExecutableFile(file, this.platform)) return { ok: false, message: 'That file is not executable.' };
     fs.mkdirSync(this.directory, { recursive: true });
     fs.writeFileSync(path.join(this.directory, 'settings.json'), JSON.stringify({ path: file }, null, 2));
     return { ok: true };
